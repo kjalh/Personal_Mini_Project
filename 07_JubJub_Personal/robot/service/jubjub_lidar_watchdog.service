@@ -1,0 +1,12 @@
+[Unit]
+Description=Jubjub A1 lidar scan watchdog
+BindsTo=start_app_node.service
+After=start_app_node.service
+
+[Service]
+Type=simple
+User=ubuntu
+ExecStart=/bin/bash /home/ubuntu/hurwan_ws/scripts/start_lidar_watchdog.sh
+Restart=always
+RestartSec=5
+KillMode=control-group

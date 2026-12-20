@@ -1,0 +1,12 @@
+[Unit]
+Description=Jubjub robot client and perception
+BindsTo=jubjub_navigation.service
+After=jubjub_navigation.service
+
+[Service]
+Type=simple
+User=ubuntu
+ExecStart=/bin/bash /home/ubuntu/hurwan_ws/scripts/start_client.sh
+Restart=always
+RestartSec=5
+KillMode=control-group

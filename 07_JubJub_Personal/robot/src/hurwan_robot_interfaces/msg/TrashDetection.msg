@@ -1,0 +1,9 @@
+int32 class_id
+string class_name
+float32 confidence
+int32[4] bbox
+float32 depth_sample_ratio
+bool has_depth
+float32 depth_m
+bool has_point_camera
+geometry_msgs/Point point_camera

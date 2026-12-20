@@ -1,0 +1,51 @@
+# 작은 실내에서 시작할 SLAM 설정. 실제 지도 상태를 보고 조정한다.
+# 토픽 = 데이터 통로 이름, frame = 좌표계 이름. JetRover 예제 기본값에 맞췄다.
+slam_toolbox:
+  ros__parameters:
+    # 지도 오차를 줄이는 수치 계산 방식. 처음에는 아래 solver 설정을 유지한다.
+    solver_plugin: solver_plugins::CeresSolver
+    ceres_linear_solver: SPARSE_NORMAL_CHOLESKY
+    ceres_preconditioner: SCHUR_JACOBI
+    ceres_trust_strategy: LEVENBERG_MARQUARDT
+    ceres_dogleg_type: TRADITIONAL_DOGLEG
+    ceres_loss_function: None
+    mode: mapping  # 새 지도 생성 모드.
+    map_frame: map  # 전체 지도 좌표계.
+    odom_frame: odom  # 주행 이동량 추정의 기준 좌표계.
+    base_frame: base_footprint  # 바닥에 투영한 로봇 기준점.
+    scan_topic: /scan  # 필터를 거친 라이다 거리 데이터.
+    use_sim_time: false  # 실제 로봇 시각 사용.
+    use_map_saver: true  # SLAM의 지도 저장 서비스 사용. 자동 저장은 아님.
+
+    # 먼저 이해할 값: 지도 크기 단위와 스캔 처리 간격.
+    resolution: 0.05  # 지도 한 칸 = 5cm.
+    max_laser_range: 12.0  # 지도 생성에 사용할 최대 라이다 거리(m).
+    throttle_scans: 1  # 매 스캔을 처리 후보로 사용(2면 두 번 중 한 번).
+    map_update_interval: 1.0  # 지도 토픽 갱신 간격(초).
+    minimum_time_interval: 0.2  # 스캔 처리 사이 최소 시간(초).
+    minimum_travel_distance: 0.1  # 새 스캔 반영 판단에 쓰는 이동 기준(m).
+    minimum_travel_heading: 0.2  # 새 스캔 반영 판단에 쓰는 회전 기준(rad).
+
+    # TF = 좌표계 사이의 위치·방향 관계. 센서 측정 시각에 맞춰 사용한다.
+    transform_publish_period: 0.02  # map→odom 좌표 변환 발행 간격(초).
+    transform_timeout: 0.2  # 좌표 변환을 기다리는 시간(초).
+    tf_buffer_duration: 30.0  # 좌표 변환 이력을 보관하는 시간(초).
+    stack_size_to_use: 40000000  # 지도 직렬화 등에 쓸 스택 크기(바이트).
+
+    # 연속된 라이다 모양을 맞춰 로봇 이동을 보정한다(스캔 정합).
+    use_scan_matching: true
+    use_scan_barycenter: true  # 정합에 스캔 중심 정보를 사용한다.
+    scan_buffer_size: 20  # 정합을 위해 유지할 최근 스캔 수.
+    scan_buffer_maximum_scan_distance: 12.0  # 스캔 버퍼의 거리 범위(m).
+    # 스캔 연결의 거리·일치도 기준. 처음에는 기본값을 유지한다.
+    link_match_minimum_response_fine: 0.1
+    link_scan_maximum_distance: 1.5
+    # 루프 폐쇄: 이전에 왔던 장소를 다시 발견하면 누적된 지도 오차를 보정한다.
+    do_loop_closing: true
+    loop_search_maximum_distance: 3.0
+    loop_match_minimum_chain_size: 10
+    loop_match_maximum_variance_coarse: 3.0
+    loop_match_minimum_response_coarse: 0.35
+    loop_match_minimum_response_fine: 0.45
+    debug_logging: false  # 상세 디버그 로그 끄기.
+    enable_interactive_mode: false  # 지도 그래프 수동 편집 기능 끄기.

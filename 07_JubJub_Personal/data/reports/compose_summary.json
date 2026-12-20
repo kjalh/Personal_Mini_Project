@@ -1,0 +1,508 @@
+{
+  "schema": {
+    "0": "general",
+    "1": "plastic",
+    "2": "can",
+    "3": "glass"
+  },
+  "compose_total": {
+    "dataset_count": 6,
+    "splits": {
+      "train": 14733,
+      "val": 2132,
+      "test": 2071,
+      "total_images": 18936
+    },
+    "total_boxes": 32667,
+    "boxes_per_image": 1.725,
+    "class_boxes": {
+      "general": 12513,
+      "plastic": 10156,
+      "can": 5250,
+      "glass": 4748
+    },
+    "class_ratio": {
+      "general": 0.383,
+      "plastic": 0.3109,
+      "can": 0.1607,
+      "glass": 0.1453
+    },
+    "class_ratio_pct": {
+      "general": 38.3,
+      "plastic": 31.09,
+      "can": 16.07,
+      "glass": 14.53
+    },
+    "by_split": {
+      "train": {
+        "images": 14733,
+        "boxes": 25561,
+        "class_boxes": {
+          "general": 9762,
+          "plastic": 7729,
+          "can": 4242,
+          "glass": 3828
+        },
+        "class_ratio_pct": {
+          "general": 38.19,
+          "plastic": 30.24,
+          "can": 16.6,
+          "glass": 14.98
+        }
+      },
+      "val": {
+        "images": 2132,
+        "boxes": 3468,
+        "class_boxes": {
+          "general": 1322,
+          "plastic": 1117,
+          "can": 566,
+          "glass": 463
+        },
+        "class_ratio_pct": {
+          "general": 38.12,
+          "plastic": 32.21,
+          "can": 16.32,
+          "glass": 13.35
+        }
+      },
+      "test": {
+        "images": 2071,
+        "boxes": 3638,
+        "class_boxes": {
+          "general": 1429,
+          "plastic": 1310,
+          "can": 442,
+          "glass": 457
+        },
+        "class_ratio_pct": {
+          "general": 39.28,
+          "plastic": 36.01,
+          "can": 12.15,
+          "glass": 12.56
+        }
+      }
+    }
+  },
+  "datasets": {
+    "taco": {
+      "name": "TACO",
+      "splits": {
+        "train": 1200,
+        "val": 150,
+        "test": 150,
+        "total_images": 1500
+      },
+      "total_boxes": 3942,
+      "boxes_per_image": 2.628,
+      "class_boxes": {
+        "general": 2217,
+        "plastic": 1256,
+        "can": 353,
+        "glass": 116
+      },
+      "class_ratio": {
+        "general": 0.5624,
+        "plastic": 0.3186,
+        "can": 0.0895,
+        "glass": 0.0294
+      },
+      "class_ratio_pct": {
+        "general": 56.24,
+        "plastic": 31.86,
+        "can": 8.95,
+        "glass": 2.94
+      },
+      "by_split": {
+        "train": {
+          "images": 1200,
+          "boxes": 3132,
+          "class_boxes": {
+            "general": 1762,
+            "plastic": 1008,
+            "can": 275,
+            "glass": 87
+          }
+        },
+        "val": {
+          "images": 150,
+          "boxes": 373,
+          "class_boxes": {
+            "general": 217,
+            "plastic": 101,
+            "can": 37,
+            "glass": 18
+          }
+        },
+        "test": {
+          "images": 150,
+          "boxes": 437,
+          "class_boxes": {
+            "general": 238,
+            "plastic": 147,
+            "can": 41,
+            "glass": 11
+          }
+        }
+      }
+    },
+    "drinking_waste": {
+      "name": "Drinking Waste",
+      "splits": {
+        "train": 3848,
+        "val": 482,
+        "test": 481,
+        "total_images": 4811
+      },
+      "total_boxes": 5058,
+      "boxes_per_image": 1.051,
+      "class_boxes": {
+        "general": 0,
+        "plastic": 2528,
+        "can": 1128,
+        "glass": 1402
+      },
+      "class_ratio": {
+        "general": 0.0,
+        "plastic": 0.4998,
+        "can": 0.223,
+        "glass": 0.2772
+      },
+      "class_ratio_pct": {
+        "general": 0.0,
+        "plastic": 49.98,
+        "can": 22.3,
+        "glass": 27.72
+      },
+      "by_split": {
+        "train": {
+          "images": 3848,
+          "boxes": 4047,
+          "class_boxes": {
+            "general": 0,
+            "plastic": 2022,
+            "can": 902,
+            "glass": 1123
+          }
+        },
+        "val": {
+          "images": 482,
+          "boxes": 496,
+          "class_boxes": {
+            "general": 0,
+            "plastic": 253,
+            "can": 114,
+            "glass": 129
+          }
+        },
+        "test": {
+          "images": 481,
+          "boxes": 515,
+          "class_boxes": {
+            "general": 0,
+            "plastic": 253,
+            "can": 112,
+            "glass": 150
+          }
+        }
+      }
+    },
+    "plastopol": {
+      "name": "PlastOPol",
+      "splits": {
+        "train": 988,
+        "val": 399,
+        "test": 500,
+        "total_images": 1887
+      },
+      "total_boxes": 3924,
+      "boxes_per_image": 2.079,
+      "class_boxes": {
+        "general": 1884,
+        "plastic": 1679,
+        "can": 187,
+        "glass": 174
+      },
+      "class_ratio": {
+        "general": 0.4801,
+        "plastic": 0.4279,
+        "can": 0.0477,
+        "glass": 0.0443
+      },
+      "class_ratio_pct": {
+        "general": 48.01,
+        "plastic": 42.79,
+        "can": 4.77,
+        "glass": 4.43
+      },
+      "by_split": {
+        "train": {
+          "images": 988,
+          "boxes": 1926,
+          "class_boxes": {
+            "general": 1052,
+            "plastic": 678,
+            "can": 110,
+            "glass": 86
+          }
+        },
+        "val": {
+          "images": 399,
+          "boxes": 726,
+          "class_boxes": {
+            "general": 317,
+            "plastic": 343,
+            "can": 28,
+            "glass": 38
+          }
+        },
+        "test": {
+          "images": 500,
+          "boxes": 1272,
+          "class_boxes": {
+            "general": 515,
+            "plastic": 658,
+            "can": 49,
+            "glass": 50
+          }
+        }
+      }
+    },
+    "click": {
+      "name": "CLICK",
+      "splits": {
+        "train": 875,
+        "val": 109,
+        "test": 110,
+        "total_images": 1094
+      },
+      "total_boxes": 2142,
+      "boxes_per_image": 1.958,
+      "class_boxes": {
+        "general": 1881,
+        "plastic": 243,
+        "can": 18,
+        "glass": 0
+      },
+      "class_ratio": {
+        "general": 0.8782,
+        "plastic": 0.1134,
+        "can": 0.0084,
+        "glass": 0.0
+      },
+      "class_ratio_pct": {
+        "general": 87.82,
+        "plastic": 11.34,
+        "can": 0.84,
+        "glass": 0.0
+      },
+      "by_split": {
+        "train": {
+          "images": 875,
+          "boxes": 1746,
+          "class_boxes": {
+            "general": 1534,
+            "plastic": 196,
+            "can": 16,
+            "glass": 0
+          }
+        },
+        "val": {
+          "images": 109,
+          "boxes": 213,
+          "class_boxes": {
+            "general": 192,
+            "plastic": 20,
+            "can": 1,
+            "glass": 0
+          }
+        },
+        "test": {
+          "images": 110,
+          "boxes": 183,
+          "class_boxes": {
+            "general": 155,
+            "plastic": 27,
+            "can": 1,
+            "glass": 0
+          }
+        }
+      }
+    },
+    "tod": {
+      "name": "TOD",
+      "splits": {
+        "train": 2180,
+        "val": 208,
+        "test": 335,
+        "total_images": 2723
+      },
+      "total_boxes": 10680,
+      "boxes_per_image": 3.922,
+      "class_boxes": {
+        "general": 4905,
+        "plastic": 2678,
+        "can": 1809,
+        "glass": 1288
+      },
+      "class_ratio": {
+        "general": 0.4593,
+        "plastic": 0.2507,
+        "can": 0.1694,
+        "glass": 0.1206
+      },
+      "class_ratio_pct": {
+        "general": 45.93,
+        "plastic": 25.07,
+        "can": 16.94,
+        "glass": 12.06
+      },
+      "by_split": {
+        "train": {
+          "images": 2180,
+          "boxes": 9068,
+          "class_boxes": {
+            "general": 4106,
+            "plastic": 2335,
+            "can": 1519,
+            "glass": 1108
+          }
+        },
+        "val": {
+          "images": 208,
+          "boxes": 876,
+          "class_boxes": {
+            "general": 417,
+            "plastic": 207,
+            "can": 181,
+            "glass": 71
+          }
+        },
+        "test": {
+          "images": 335,
+          "boxes": 736,
+          "class_boxes": {
+            "general": 382,
+            "plastic": 136,
+            "can": 109,
+            "glass": 109
+          }
+        }
+      }
+    },
+    "howa": {
+      "name": "HOWA",
+      "splits": {
+        "train": 5642,
+        "val": 784,
+        "test": 495,
+        "total_images": 6921
+      },
+      "total_boxes": 6921,
+      "boxes_per_image": 1.0,
+      "class_boxes": {
+        "general": 1626,
+        "plastic": 1772,
+        "can": 1755,
+        "glass": 1768
+      },
+      "class_ratio": {
+        "general": 0.2349,
+        "plastic": 0.256,
+        "can": 0.2536,
+        "glass": 0.2555
+      },
+      "class_ratio_pct": {
+        "general": 23.49,
+        "plastic": 25.6,
+        "can": 25.36,
+        "glass": 25.55
+      },
+      "by_split": {
+        "train": {
+          "images": 5642,
+          "boxes": 5642,
+          "class_boxes": {
+            "general": 1308,
+            "plastic": 1490,
+            "can": 1420,
+            "glass": 1424
+          }
+        },
+        "val": {
+          "images": 784,
+          "boxes": 784,
+          "class_boxes": {
+            "general": 179,
+            "plastic": 193,
+            "can": 205,
+            "glass": 207
+          }
+        },
+        "test": {
+          "images": 495,
+          "boxes": 495,
+          "class_boxes": {
+            "general": 139,
+            "plastic": 89,
+            "can": 130,
+            "glass": 137
+          }
+        }
+      }
+    }
+  },
+  "pretrain_only": {
+    "aihub_living": {
+      "name": "AIHub 생활폐기물",
+      "splits": {
+        "train": 102271,
+        "val": 12784,
+        "test": 0,
+        "total_images": 115055
+      },
+      "total_boxes": 134448,
+      "boxes_per_image": 1.169,
+      "class_boxes": {
+        "general": 53042,
+        "plastic": 34465,
+        "can": 12241,
+        "glass": 34700
+      },
+      "class_ratio": {
+        "general": 0.3945,
+        "plastic": 0.2563,
+        "can": 0.091,
+        "glass": 0.2581
+      },
+      "class_ratio_pct": {
+        "general": 39.45,
+        "plastic": 25.63,
+        "can": 9.1,
+        "glass": 25.81
+      },
+      "by_split": {
+        "train": {
+          "images": 102271,
+          "boxes": 119452,
+          "class_boxes": {
+            "general": 47095,
+            "plastic": 30619,
+            "can": 10862,
+            "glass": 30876
+          }
+        },
+        "val": {
+          "images": 12784,
+          "boxes": 14996,
+          "class_boxes": {
+            "general": 5947,
+            "plastic": 3846,
+            "can": 1379,
+            "glass": 3824
+          }
+        }
+      }
+    }
+  }
+}

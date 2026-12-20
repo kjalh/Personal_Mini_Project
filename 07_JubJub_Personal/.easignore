@@ -1,0 +1,126 @@
+# ===== Data & models (too large for git) =====
+data/*
+!data/README.md
+!data/taco_yolo/
+data/taco_yolo/*
+!data/taco_yolo/classes.txt
+!data/taco_yolo/*.ipynb
+!data/taco_yolo/labels/
+data/taco_yolo/labels/*
+!data/taco_yolo/labels/train/
+!data/taco_yolo/labels/val/
+!data/taco_yolo/labels/test/
+data/taco_yolo/labels/train/*
+data/taco_yolo/labels/val/*
+data/taco_yolo/labels/test/*
+!data/taco_yolo/labels/train/*.txt
+!data/taco_yolo/labels/val/*.txt
+!data/taco_yolo/labels/test/*.txt
+!data/taco_coco/
+data/taco_coco/*
+!data/taco_coco/annotations/
+data/taco_coco/annotations/*
+!data/taco_coco/annotations/*.json
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+*.weights
+*.h5
+*.tflite
+*.ckpt
+runs/
+wandb/
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+.pytest_cache/
+
+# ===== ROS (catkin) =====
+build/
+devel/
+install/
+logs/
+*.bag
+.catkin_workspace
+.catkin_tools/
+
+# ===== Mobile app (Flutter / React Native / Android) =====
+node_modules/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.gradle/
+local.properties
+*.apk
+*.aab
+ios/Pods/
+
+# ===== Secrets =====
+.env
+.env.*
+!.env.example
+
+# ===== IDE / OS =====
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== cache =====
+cache/
+
+# ===== Server =====
+server/storage/
+
+# Local server tests
+server/tests/test_*.py
+!server/tests/test_robot_patrol.py
+!server/tests/test_robot_patrol_migration.py
+
+# 로컬 개발용 SQLite DB (server/app/scripts, jubjub-server-local)
+server/local.db
+
+# Firebase native build credentials remain local / EAS file variables
+google-services.json
+GoogleService-Info.plist
+
+# APK build only; exclude server data, backups and unrelated projects
+/.git/
+/data/
+/members/
+/server/
+/web/
+/robot/
+/vision/
+/docs/
+/.agents/
+/.codex/
+/.aws/
+/app/tests/
+/app/scripts/
+
+.git
+/experiments/
+/graphify-out/
+/Claude outputs/
+/.claude/
+/.github/
+/.vscode/
+/.pytest_cache/
+/.ruff_cache/
+/app/.expo/
+/app/dist/
+!/app/src/screens/logs/
+!/app/src/screens/logs/**

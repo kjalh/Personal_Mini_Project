@@ -1,0 +1,14 @@
+[Unit]
+Description=Jubjub Nav2 navigation
+BindsTo=start_app_node.service
+After=start_app_node.service
+Wants=jubjub_lidar_watchdog.service jubjub_kinematics.service jubjub_client.service
+
+[Service]
+Type=simple
+User=ubuntu
+Environment=need_compile=False
+ExecStart=/bin/bash /home/ubuntu/hurwan_ws/scripts/before_app.sh
+Restart=always
+RestartSec=5
+KillMode=control-group

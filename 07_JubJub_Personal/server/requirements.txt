@@ -1,0 +1,17 @@
+# 서버 실행에 필요한 패키지
+fastapi==0.162.4
+uvicorn[standard]==0.54.0
+SQLAlchemy==2.1.8
+alembic==1.20.1
+pydantic==2.14.3
+pydantic-settings==2.16.2
+psycopg[binary]==3.3.8
+PyJWT==2.15.1
+pwdlib[argon2]==0.3.0
+email-validator==2.3.0
+shapely==2.1.2
+boto3==1.44.7
+Pillow==13.0.0
+numpy==2.5.5
+openai==3.62.2
+langfuse==5.3.0

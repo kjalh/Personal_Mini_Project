@@ -1,0 +1,4 @@
+# Preserve original deployment bytes for SHA-256 verification.
+jubjub_client/** -text
+jubjub-maps/** -text
+ros2_ws/** -text

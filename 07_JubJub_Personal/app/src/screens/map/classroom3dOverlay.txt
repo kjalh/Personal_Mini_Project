@@ -1,0 +1,59 @@
+// Injected inside the existing Three.js module by scripts/build-classroom3d.cjs.
+const liveGroup = new THREE.Group();
+scene.add(liveGroup);
+const clearLive = () => {
+  while (liveGroup.children.length) {
+    const child = liveGroup.children[0];
+    child.traverse(o => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach(m => m.dispose()); });
+    liveGroup.remove(child);
+  }
+};
+window.updateClassroomLive = data => {
+  if (data?.type !== 'classroom-live') return;
+  clearLive();
+  const material = color => new THREE.MeshBasicMaterial({ color, depthTest: false });
+  const dot = (p, color, radius = .11) => {
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 12, 8), material(color));
+    mesh.position.set(p.x, .2, -p.y); mesh.renderOrder = 20; liveGroup.add(mesh); return mesh;
+  };
+  const path = (points, color, order, width = 0) => {
+    if (!Array.isArray(points) || points.length < 2) return;
+    if (width > 0) {
+      // A ribbon mesh keeps its width on WebGL devices that only support 1px lines.
+      const vertices = [], half = width / 2;
+      const triangle = (a,b,c) => vertices.push(...a,...b,...c);
+      for (let i=1;i<points.length;i++) {
+        const a=points[i-1], b=points[i], dx=b.x-a.x, dz=a.y-b.y, length=Math.hypot(dx,dz);
+        if (length < 0.000001) continue;
+        const ox=-dz/length*half, oz=dx/length*half;
+        const p=[a.x+ox,.13,-a.y+oz],q=[a.x-ox,.13,-a.y-oz],r=[b.x+ox,.13,-b.y+oz],t=[b.x-ox,.13,-b.y-oz];
+        triangle(p,q,r); triangle(q,t,r);
+      }
+      for (const p of points) for (let i=0;i<12;i++) {
+        const a=i*Math.PI/6,b=(i+1)*Math.PI/6;
+        triangle([p.x,.13,-p.y],[p.x+Math.cos(a)*half,.13,-p.y+Math.sin(a)*half],[p.x+Math.cos(b)*half,.13,-p.y+Math.sin(b)*half]);
+      }
+      const geometry=new THREE.BufferGeometry();
+      geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+      const mesh=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,depthTest:false,depthWrite:false}));
+      mesh.renderOrder=order;liveGroup.add(mesh);return;
+    }
+    const geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(p.x, .12, -p.y)));
+    const mat = new THREE.LineBasicMaterial({color, depthTest:false});
+    const line = new THREE.Line(geometry, mat); line.renderOrder = order; liveGroup.add(line);
+  };
+  path(data.route, 0x22c55e, 18); path(data.plan, 0x1d4ed8, 19, .07);
+  for (const p of data.markers || []) dot(p, p.kind === 'station' ? 0x31a878 : 0xffaa33, .09);
+  for (const p of data.detections || []) dot(p, 0xe65b59, .07);
+  if (data.robot) {
+    const p = data.robot, color = p.fresh ? 0x536dfe : 0x939baa;
+    const body = dot(p, color, .18);
+    const arrow = new THREE.Mesh(new THREE.ConeGeometry(.1, .25, 8), material(color));
+    arrow.rotation.z = -Math.PI/2;
+    const heading = new THREE.Group(); heading.add(arrow); arrow.position.x = .3;
+    heading.rotation.y = p.yaw || 0; heading.position.copy(body.position); heading.renderOrder = 21;
+    liveGroup.add(heading);
+  }
+  dirty = true;
+};
+if (window.__classroomLive) window.updateClassroomLive(window.__classroomLive);

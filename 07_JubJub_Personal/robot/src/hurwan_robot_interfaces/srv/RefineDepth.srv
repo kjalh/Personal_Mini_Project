@@ -1,0 +1,20 @@
+std_msgs/Header image_header
+int32[4] bbox
+bool include_map
+bool plan_grasp
+---
+bool success
+string reason
+float32 sensor_ratio
+float32 sensor_depth_m
+float32 depth_m
+float32 fit_error_m
+float32 fit_scale
+float32 fit_offset
+uint32 fit_anchors
+geometry_msgs/Point point_camera
+sensor_msgs/Image aligned_depth
+bool grasp_valid
+geometry_msgs/Point grasp_point_camera
+geometry_msgs/Vector3 grasp_axis_camera
+float32 grasp_width_m

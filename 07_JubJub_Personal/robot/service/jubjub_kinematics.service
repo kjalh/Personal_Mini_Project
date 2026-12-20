@@ -1,0 +1,13 @@
+[Unit]
+Description=Jubjub arm inverse kinematics calculation
+BindsTo=start_app_node.service
+After=start_app_node.service
+
+[Service]
+Type=simple
+User=ubuntu
+Environment=MACHINE_TYPE=JetRover_Mecanum
+ExecStart=/bin/bash /home/ubuntu/hurwan_ws/scripts/start_kinematics.sh
+Restart=always
+RestartSec=5
+KillMode=control-group
