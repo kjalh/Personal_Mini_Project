@@ -1,6 +1,22 @@
-# RoBERTa 기반 작성글 AI 판별기
+# AI Text Detector
 
-사람 답변과 ChatGPT 답변을 학습해서, 입력한 글의 **AI 의심 점수**와 **의심 구역**을 보여주는 프로젝트입니다.
+[전체 프로젝트](../README.md) · [실험 노트북](./RoBERTa.ipynb) · [실행 방법](#실행-방법)
+
+한국어 답변을 사람이 쓴 글과 ChatGPT가 생성한 글로 분류합니다. 긴 글에서는 어느 구간이 모델의 판단에 영향을 주는지 의심 점수와 함께 살펴볼 수 있습니다.
+
+## 평가 요약
+
+같은 질문이 학습과 평가에 중복되지 않도록 질문 단위로 분리했습니다. HC3-ko 테스트 세트 901쌍에서 **정확도 98.56%, F1 98.57%**를 기록했습니다.
+
+이 수치는 해당 질문·답변 데이터에서 측정한 분류 성능입니다. 새로운 주제나 문체, 다른 생성 모델의 글에 그대로 적용할 수 없으며 개별 글의 작성자를 입증하지 않습니다.
+
+```mermaid
+flowchart LR
+    A[한국어 텍스트] --> B[토큰화]
+    B --> C[KLUE RoBERTa]
+    C --> D[사람과 ChatGPT 답변 분류]
+    D --> E[의심 점수와 구간 표시]
+```
 
 - 모델: [klue/roberta-base](https://huggingface.co/klue/roberta-base)
 - 데이터셋: [nayohan/HC3-ko](https://huggingface.co/datasets/nayohan/HC3-ko)
@@ -62,11 +78,7 @@
 - Precision, F1은 불안정한 모습을 보였고, Recall은 3에폭에서 살짝 튀는 현상이 있었지만 거의 1에 수렴함
 - Val F1이 가장 높은 모델을 저장하고, Test 데이터로 최종 성능을 확인함
 
-<!-- 학습 그래프 이미지를 추가하려면 아래 줄의 주석을 풀고 경로를 맞춰주세요.
-![Loss](images/loss.png)
-![Accuracy](images/accuracy.png)
-![Validation Performance](images/val_performance.png)
--->
+
 
 **학습 설정**
 
