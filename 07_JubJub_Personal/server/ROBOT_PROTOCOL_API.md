@@ -58,7 +58,7 @@ Authorization: Bearer <발급받은 로봇 토큰>
 사용자 로그인 JWT가 아닌 로봇 토큰이에요. 인증 실패는 종료 코드 4401, 기존 연결 교체는 4001, 토큰 재발급은 4003이에요. 교체된 연결은 재접속하지 않아야 해요.
 
 - 첫 메시지는 `hello`예요. message_id와 request_id는 UUID, occurred_at은 시간대가 있는 ISO 8601이에요.
-- `hello`, `status`로 상태·SLAM 좌표·방향·전압을 갱신해요. offline은 로봇이 보낼 수 없어요. working·returning·paused는 patrol_id가 꼭 있어야 해요.
+- `hello`, `status`로 상태·SLAM 좌표·방향·전압을 갱신해요. 지도에서 위치를 못 잡았으면 `position`을 null로 보내요. 이때 좌표는 비우고 상태·전압은 갱신해요. offline은 로봇이 보낼 수 없어요. working·returning·paused는 patrol_id가 꼭 있어야 해요.
 - `point_arrived`, `patrol_end`, `detection`, `pick_result`, `error`를 저장하고 ack(ok)를 보내요. status에는 ack를 보내지 않아요.
 - `patrol_route`(지나갈 경로, 순찰 시작 때 1번)와 `patrol_trail`(지나간 경로, 0.2 m마다 전부)은 `{patrol_id, points:[{x,y}]}`예요. DB에 저장하지 않고 로봇마다 진행 중인 순찰의 최신 것 하나만 메모리에 둬요. ack를 보내지 않고, 끝난 순찰이나 다른 로봇의 순찰 번호로 온 경로는 조용히 버려요. 형식 오류·점 개수 초과(`ROBOT_LIVE_PATH_MAX_POINTS`)에는 항상 `robot_message_invalid`로 답해요. 서버를 재시작하면 지나갈 경로는 다음 순찰까지 비어 있어요.
 - 결과 기록과 message_id 수신 기록은 같이 커밋해 재전송을 중복 저장하지 않아요. hello는 재접속 시 같은 UUID로 재전송돼도 최신 상태를 다시 반영해요.

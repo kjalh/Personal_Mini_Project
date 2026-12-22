@@ -1,0 +1,7 @@
+// Keep generated C++ object paths below the Windows Ninja path limit.
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin('com.android.application') {
+        project.android.externalNativeBuild.cmake.buildStagingDirectory = new File('C:/Temp/hs-cxx')
+        project.android.defaultConfig.externalNativeBuild.cmake.arguments '-DCMAKE_OBJECT_PATH_MAX=255'
+    }
+}

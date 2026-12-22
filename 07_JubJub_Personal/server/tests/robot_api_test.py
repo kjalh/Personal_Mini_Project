@@ -107,6 +107,28 @@ def test_robot_websocket_hello_and_disconnect(setup_client):
     assert db.scalar(select(Robot)).status == "offline"
 
 
+def test_battery_is_stored_without_map_position(setup_client):
+    client, db = setup_client
+    robot = prepare(client, db)
+    data = {"state": "idle", "position": {"x": 1, "y": 2, "yaw": 0.5}, "battery_voltage": 11.4}
+    with client.websocket_connect(
+        "/ws/robots", headers={"X-Robot-Id": str(robot.id), "Authorization": "Bearer robot-test-token"}
+    ) as ws:
+        ws.send_json(message("hello", {**data, "position": None, "pending_count": 0}))
+        assert ws.receive_json()["data"]["result"] == "ok"
+        db.expire_all()
+        item = db.get(Robot, robot.id)
+        assert (item.status, item.battery_voltage, item.slam_x, item.lat) == ("idle", 11.4, None, None)
+        # Status has no ack, so a second hello confirms that the ones before it were processed.
+        ws.send_json(message("status", data))
+        ws.send_json(message("status", {**data, "position": None, "battery_voltage": 10.9}))
+        ws.send_json(message("hello", {**data, "position": None, "battery_voltage": 10.9, "pending_count": 0}))
+        assert ws.receive_json()["data"]["result"] == "ok"
+        db.expire_all()
+        item = db.get(Robot, robot.id)
+        assert (item.battery_voltage, item.slam_x, item.slam_y, item.state.slam_yaw) == (10.9, None, None, None)
+
+
 def test_patrol_command_ack_progress_error_and_replay(setup_client):
     client, db = setup_client
     robot = prepare(client, db)

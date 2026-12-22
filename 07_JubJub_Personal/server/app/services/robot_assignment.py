@@ -20,7 +20,7 @@ from app.schemas.robot_assignment import (
     RobotAssignmentRequestInput,
     RobotAssignmentRequestResponse,
 )
-from app.services.auth import require_manager, require_super_admin
+from app.services.auth import personal_admin, require_manager, require_super_admin
 from app.services.notifications import enqueue_notification
 from app.services.operations import _lock_managers
 from app.services.patrol import inherit_draft, transaction
@@ -158,7 +158,7 @@ def approve(db: Session, user: User, request_id: int, body: RobotAssignmentAppro
         or park.status != "approved"
         or park.catalog_id != request.catalog_id
         or park.user_id != request.user_id
-        or applicant.role != "manager"
+        or (applicant.role != "manager" and not personal_admin(applicant))
     ):
         raise AppError(
             409, "신청 당시 공원 상태가 변경됐어요. 요청을 다시 확인해 주세요", code="robot_assignment_request_stale"

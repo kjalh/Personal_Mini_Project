@@ -531,7 +531,12 @@ def save_config(db: Session, user: User, body: ConfigInput, robot_id: int | None
     rid = _robot_id(db, park, robot_id)
     if body.default_station_id is not None:
         station = _station_by_id(db, park, body.default_station_id)
-        if body.station is not None and body.station != _position(station):
+        # JSON round trips can change the final digits. 1e-8 degrees is about
+        # 1 mm per axis, well below the 5 cm map resolution. Use the DB point.
+        if body.station is not None and (
+            abs(body.station.latitude - station.lat) > 1e-8
+            or abs(body.station.longitude - station.lng) > 1e-8
+        ):
             raise AppError(422, "선택한 분리수거장과 좌표가 달라요", code="station_position_mismatch")
     else:
         _move_station(db, user, park, body.station, (rid, body))

@@ -61,6 +61,20 @@ def save(client, robot_id, station_id):
     return response.json()
 
 
+def test_station_rounding_uses_saved_position_and_rejects_stale_coordinates(setup_client):
+    client, db = setup_client
+    park = choose(client)
+    assign(db, int(park["id"]), 1)
+    item = station(client, "A", 37.50006327873)
+    body = config()
+    body.update(catalogId="1", defaultStationId=item["id"], station={"latitude": 37.500063279, "longitude": 127.0})
+    result = client.put("/route?robotId=1", json=body)
+    assert result.status_code == 200, result.text
+    assert result.json()["station"] == item["position"]
+    body["station"]["longitude"] += 0.000001
+    assert client.put("/route?robotId=1", json=body).status_code == 422
+
+
 def test_multiple_stations_are_selected_per_robot_and_moving_one_preserves_other_route(setup_client):
     client, db = setup_client
     park = choose(client)

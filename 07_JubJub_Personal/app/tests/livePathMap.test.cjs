@@ -49,11 +49,13 @@ function renderMap(indoor, route, past = false, zoom = 1, fullRoute = full, came
     '@/components': components,
     '@/hooks/useClassroomDemo': {
       useClassroomDemoPark: () => null,
-      useClassroomRobots: () => ({ robots: [{ id: '7', status: 'working' }] }),
+      useClassroomRobots: () => ({ robots: [{ id: '7', name: 'Jubbot', status: 'working' }] }),
       useClassroomRoute: () => ({ route: saved }),
       useClassroomDetections: () => ({ detections: [failedDetection] }),
     },
-    '@/hooks/useDebugFrame': { useDebugFrame: () => ({ frame: null, connected: false }) },
+    '@/hooks/useDebugFrame': {
+      useDebugFrame: (id, enabled) => ({ frame: enabled ? { robot_id: id } : null, connected: enabled }),
+    },
     '@/hooks/useLivePaths': {
       useLivePaths: () => ({ 7: { route: fullRoute, plan: route, trail } }),
       livePathCoords: (p) => p ?? [],
@@ -106,7 +108,7 @@ function renderMap(indoor, route, past = false, zoom = 1, fullRoute = full, came
     for (const child of [node.props?.children].flat(Infinity)) collect(child);
   }
   collect(tree);
-  assert.deepEqual(chips.slice(0, 3), ['지도', '카메라', '지난 순찰']);
+  assert.deepEqual(chips.slice(0, 3), ['실시간', '지난 순찰', '모니터링']);
   function find(node) {
     if (!node || typeof node !== 'object') return;
     if (indoor && !past && node.type?.name === 'LiveMapArea') assert.equal(node.type(node.props).props.style.flex, 1);
@@ -126,8 +128,10 @@ function renderMap(indoor, route, past = false, zoom = 1, fullRoute = full, came
 for (const indoor of [true, false]) {
   test((indoor ? 'indoor' : 'outdoor') + ' camera tab receives assigned robots', () => {
     const panel = renderMap(indoor, ahead, false, 1, full, true);
-    assert.equal(panel.robots[0].id, '7');
-    if (indoor) assert.equal(panel.selectedId, '7');
+    assert.equal(panel.robotName, 'Jubbot');
+    assert.equal(panel.frame.robot_id, '7');
+    assert.equal(panel.connected, true);
+    assert.equal(panel.miniMap.type, indoor ? 'ClassroomCanvas' : 'ParkMap');
   });
   test(
     (indoor ? 'indoor' : 'outdoor') + ' live map shows both routes and an unnamed robot position, without trail',

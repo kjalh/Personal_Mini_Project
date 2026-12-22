@@ -1,6 +1,8 @@
-"""비공개 R2 사진을 저장하고 임시 조회 주소를 발급해요."""
+"""비공개 R2 사진을 저장하고 임시 조회 주소를 발급해요. R2 설정이 없으면 서버 PC 폴더를 써요."""
 
+import base64
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlparse
 
 import boto3
@@ -11,6 +13,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 
 URL_SECONDS = 600
+SERVER_DIR = Path(__file__).resolve().parents[2]
 
 
 class R2PhotoStorage:
@@ -70,6 +73,60 @@ class R2PhotoStorage:
             raise AppError(503, "사진 주소를 만들지 못했어요", code="photo_storage_unavailable") from None
 
 
+class LocalPhotoStorage:
+    """R2 없이 PHOTO_DIR에 저장해요. 공개 주소를 만들지 않고, 권한을 확인한 응답에 사진을 담아요."""
+
+    def __init__(self):
+        # 상대 경로는 실행 위치와 상관없이 server 폴더를 기준으로 해요.
+        self.root = (SERVER_DIR / get_settings().photo_dir).resolve()
+
+    def _path(self, key: str) -> Path:
+        path = (self.root / key).resolve()
+        if not path.is_relative_to(self.root) or path == self.root:
+            raise AppError(422, "사진 경로가 올바르지 않아요", code="photo_invalid")
+        return path
+
+    def put(self, key: str, data: bytes, content_type: str):
+        path = self._path(key)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        except OSError:
+            raise AppError(503, "사진을 저장하지 못했어요", code="photo_storage_unavailable") from None
+
+    def delete(self, key: str):
+        path = self._path(key)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            raise AppError(503, "사진을 정리하지 못했어요", code="photo_storage_unavailable") from None
+
+    def read_url(self, key: str) -> str:
+        path = self._path(key)
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            raise AppError(404, "저장된 사진이 없어요", code="photo_not_found") from None
+        except OSError:
+            raise AppError(503, "사진을 읽지 못했어요", code="photo_storage_unavailable") from None
+        kind = "png" if path.suffix == ".png" else "jpeg"
+        return f"data:image/{kind};base64,{base64.b64encode(data).decode()}"
+
+
+def _r2_unused() -> bool:
+    settings = get_settings()
+    return not any(
+        (
+            settings.r2_account_id,
+            settings.r2_endpoint,
+            settings.r2_bucket_name,
+            settings.r2_access_key_id.get_secret_value(),
+            settings.r2_secret_access_key.get_secret_value(),
+        )
+    )
+
+
 @lru_cache
-def get_photo_storage() -> R2PhotoStorage:
-    return R2PhotoStorage()
+def get_photo_storage() -> R2PhotoStorage | LocalPhotoStorage:
+    # 일부만 채운 R2 설정은 실수일 수 있어서 그대로 오류로 알려요.
+    return LocalPhotoStorage() if _r2_unused() else R2PhotoStorage()

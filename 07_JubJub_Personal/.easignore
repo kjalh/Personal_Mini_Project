@@ -1,3 +1,4 @@
+/app/dist-galaxy/
 # ===== Data & models (too large for git) =====
 data/*
 !data/README.md

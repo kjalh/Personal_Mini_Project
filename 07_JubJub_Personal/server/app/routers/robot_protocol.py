@@ -57,12 +57,12 @@ def live_path(robot_id: RobotID, db: DB, user: Admin):
     return robot_api.live_path(db, user, robot_id)
 
 
-<<<<<<< HEAD
 @router.get("/robots/{robot_id}/debug-frame", summary="로봇 실시간 카메라·탐지·상태 최신 1장")
 def debug_frame(robot_id: RobotID, db: DB, user: Admin):
     robot_api.owned_robot(db, user, robot_id)
     return {"robot_id": robot_id, "frame": robot_debug_frames.current(robot_id)}
-=======
+
+
 @router.get("/robots/{robot_id}/camera-url")
 def camera_url(robot_id: RobotID, db: DB, user: Admin, request: Request):
     robot_api.owned_robot(db, user, robot_id)
@@ -72,7 +72,6 @@ def camera_url(robot_id: RobotID, db: DB, user: Admin, request: Request):
     return {
         "url": f"http://{conn.socket.client.host}:8080/stream?topic=/depth_cam/rgb/image_raw&width=480&height=360&quality=55"
     }
->>>>>>> b7b81c2b56259eec7ee5751a87935e935b778024
 
 
 @router.get("/robots/{robot_id}/tasks")
@@ -155,6 +154,7 @@ async def robot_socket(socket: WebSocket, db: Annotated[Session, Depends(get_db)
         return
     await socket.accept()
     connection = await connections.attach(robot_id, socket)
+    verified_at = time.monotonic()
     try:
         while connections.current(robot_id, connection):
             remaining = get_settings().robot_heartbeat_timeout_seconds - (time.monotonic() - connection.last_seen)
@@ -167,10 +167,15 @@ async def robot_socket(socket: WebSocket, db: Annotated[Session, Depends(get_db)
                 await socket.close(code=1009)
                 break
             try:
-                db.expire_all()
-                robot_protocol.authenticate(db, robot_id, token)
-                db.rollback()
                 message = RobotMessage.model_validate(json.loads(raw))
+                # Rotation disconnects the socket immediately. Recheck external changes
+                # even if only video arrives. Stored messages check the locked row.
+                refresh_frame = message.type == "debug_frame" and time.monotonic() - verified_at >= 2
+                if message.type in robot_live_paths.KINDS or message.type == "ack" or refresh_frame:
+                    db.expire_all()
+                    robot_protocol.authenticate(db, robot_id, token)
+                    db.rollback()
+                    verified_at = time.monotonic()
                 if not connection.ready and message.type != "hello":
                     raise AppError(409, "hello 메시지를 먼저 보내 주세요", code="robot_hello_required")
                 if message.type == "ack":
@@ -189,7 +194,9 @@ async def robot_socket(socket: WebSocket, db: Annotated[Session, Depends(get_db)
                     socket.app.state.debug_frame_stream.publish(robot_id)
                     connection.last_seen = time.monotonic()
                     continue
-                response = robot_protocol.process_message(db, robot_id, message)
+                db.expire_all()
+                response = robot_protocol.process_message(db, robot_id, message, token=token)
+                verified_at = time.monotonic()
                 if message.type in {"hello", "patrol_end", "error"}:
                     socket.app.state.live_path_stream.publish(robot_id)
                 connection.last_seen = time.monotonic()
@@ -256,7 +263,7 @@ async def live_path_socket(socket: WebSocket, robot_id: RobotID, db: Annotated[S
         await socket.close(code=4401 if exc.status == 401 else 4403)
     except (TimeoutError, ValueError):
         await socket.close(code=4401)
-    except (WebSocketDisconnect, RuntimeError):
+    except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
         pass
     finally:
         db.rollback()
@@ -295,7 +302,7 @@ async def debug_frame_socket(socket: WebSocket, robot_id: RobotID, db: Annotated
         await socket.close(code=4401 if exc.status == 401 else 4403)
     except (TimeoutError, ValueError):
         await socket.close(code=4401)
-    except (WebSocketDisconnect, RuntimeError):
+    except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
         pass
     finally:
         db.rollback()

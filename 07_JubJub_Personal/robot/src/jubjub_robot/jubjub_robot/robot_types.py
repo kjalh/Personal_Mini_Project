@@ -68,6 +68,7 @@ class OdomXYZ(TypedDict, total=False):
 
 
 class _TrackConfirmation(TypedDict, total=False):
+    near_marker_box: bool
     material_changed: bool
 
 

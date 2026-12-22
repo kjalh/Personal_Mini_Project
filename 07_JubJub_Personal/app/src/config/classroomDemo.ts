@@ -1,7 +1,7 @@
 /** Full SLAM extent: 9.75 x 10.95 m. Runtime positions use park.bounds only. */
 export const classroomDemo = {
   enabled: process.env.EXPO_PUBLIC_CLASSROOM_DEMO_ENABLED !== 'false',
-  catalogIds: String(process.env.EXPO_PUBLIC_CLASSROOM_DEMO_CATALOG_ID || '2324')
+  catalogIds: String(process.env.EXPO_PUBLIC_CLASSROOM_DEMO_CATALOG_ID || '1353')
     .split(',')
     .map((id: string) => id.trim()),
   mapId: 'room-04-team-plan-v1',

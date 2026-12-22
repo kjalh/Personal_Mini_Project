@@ -10,7 +10,7 @@ from .patrol_goal import ARRIVAL_TOLERANCE, Grid, approach_allowed, patrol_goal
 
 from rclpy.task import Future as RosFuture
 from rclpy.action.client import ClientGoalHandle
-from .robot_inputs import RobotInputs
+from .robot_inputs import RobotInputs, _cached_grid
 from .robot_types import NavigationResult, Pose
 
 
@@ -172,7 +172,7 @@ class Navigator:
     def preferred_pick_start(self, goal):
         from .navigation_geometry import footprint_clear
         mask = self.node.keepout_mask
-        return mask is None or footprint_clear(Grid(mask), (goal["x"], goal["y"]), 0, 0)
+        return mask is None or footprint_clear(_cached_grid(self.node, "keepout_mask", mask, Grid), (goal["x"], goal["y"]), 0, 0)
 
     def approach_options(self, start, target, standoff):
         from .navigation_geometry import approach_positions, footprint_clear, physical_clear
@@ -224,7 +224,7 @@ class Navigator:
         if mask is None:
             return True  # The normal patrol destination validator handles missing masks.
         try:
-            mask_grid = Grid(mask)
+            mask_grid = _cached_grid(self.node, "keepout_mask", mask, Grid)
             value = mask_grid.sample(pose["x"], pose["y"])
         except (ValueError, TypeError, OverflowError):
             return False
@@ -500,7 +500,7 @@ class Navigator:
         pose = self.node.position
         if adjusted or mask is None or pose is None:
             return await self._patrol_leg(x, y, adjusted=adjusted)
-        lane = narrow_lane(Grid(mask), (pose["x"],pose["y"]), (x,y))
+        lane = narrow_lane(_cached_grid(self.node, "keepout_mask", mask, Grid), (pose["x"],pose["y"]), (x,y))
         if lane is None:
             return await self._patrol_leg(x, y)
         center, gate, heading = lane
@@ -554,7 +554,7 @@ class Navigator:
         # Re-evaluate after movement, expiry, task change or clearance of the mask.
         now = asyncio.get_running_loop().time()
         mask = getattr(self.node, "keepout_mask", None)
-        if waypoint_mode and patrol_id is not None and mask is not None and Grid(mask).sample(*start) > 0:
+        if waypoint_mode and patrol_id is not None and mask is not None and _cached_grid(self.node, "keepout_mask", mask, Grid).sample(*start) > 0:
             self._failed_legs = [
                 leg for leg in getattr(self, "_failed_legs", ())
                 if leg[0] == patrol_id and now - leg[1] <= 30. and math.dist(leg[2], start) < .05

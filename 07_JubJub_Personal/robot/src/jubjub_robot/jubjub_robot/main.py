@@ -20,12 +20,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def spin_ros(node: RobotInputs) -> None:
+async def spin_ros(node: RobotInputs, *, keep_going: bool = False) -> None:
+    """Run ROS callbacks on this loop. keep_going logs a callback error instead of ending."""
     import rclpy
+    from rclpy.executors import SingleThreadedExecutor
 
-    while rclpy.ok():
-        rclpy.spin_once(node, timeout_sec=0.01)
-        await asyncio.sleep(0)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    try:
+        while rclpy.ok():
+            try:
+                executor.spin_once(timeout_sec=0.005)
+            except Exception:
+                if not keep_going:
+                    raise
+                logger.exception("ROS spin callback failed")
+            await asyncio.sleep(0)
+    finally:
+        executor.remove_node(node)
+        executor.shutdown()
 
 
 async def status_loop(adapter: ServerAdapter, manager: JubjubManager, inputs: RobotInputs) -> None:
@@ -39,9 +52,9 @@ async def status_loop(adapter: ServerAdapter, manager: JubjubManager, inputs: Ro
             except Exception:
                 logger.exception("Servo feedback check failed")
 
-        if (adapter.ready and inputs.ready()
-            and inputs.position is not None and inputs.battery_voltage is not None):
-
+        inputs.refresh_pose()
+        # Without a map pose the position is null, but the app still gets state and battery.
+        if adapter.ready and inputs.battery_ready():
             data = manager.status_data(
                 inputs.position,
                 inputs.battery_voltage,
@@ -184,24 +197,24 @@ async def main(debug: bool = False, use_sim_time: bool = False) -> None:
         manager.pick_executor = pick_executor
         if os.environ.get("JUBJUB_ENABLE_BIN_SORTER", "1") != "0":
             manager.bin_sorter = BinSorter(inputs)
+        if manager.direct_drop:
+            logger.info("Direct-drop mode enabled (JUBJUB_DIRECT_DROP=1): carrying picked item home to front ArUco box")
 
         tasks.append(
             asyncio.create_task(spin_ros(inputs), name="spin_ros")
         )
 
-        # Keep the process alive while bringup supplies its first observations.
-        while not inputs.ready():
+        # Connect as soon as the battery reports. Motion separately requires a map pose.
+        while not inputs.battery_ready():
             if tasks[0].done():
                 tasks[0].result()
                 raise RuntimeError("ROS spin stopped before robot inputs became ready")
             await asyncio.sleep(0.5)
 
-        if inputs.position is None or inputs.battery_voltage is None:
-            raise RuntimeError("Robot observations are missing")
-
         def hello_data() -> dict:
-            if not inputs.ready() or inputs.position is None or inputs.battery_voltage is None:
-                raise RuntimeError("Robot observations are not ready for hello")
+            inputs.refresh_pose()
+            if not inputs.battery_ready():
+                raise RuntimeError("Battery feedback is not ready for hello")
             return {
                 **manager.status_data(inputs.position, inputs.battery_voltage),
                 "pending_count": len(adapter.unacknowledged_events),

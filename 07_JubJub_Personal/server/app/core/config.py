@@ -27,6 +27,7 @@ class Settings(BaseSettings):
 
     # 인증 (KAN-88)
     jwt_secret: str = Field(default="", repr=False)
+    personal_admin_login: str = ""
     jwt_access_token_minutes: int = Field(default=60, gt=0, le=1440)
 
     # 로봇

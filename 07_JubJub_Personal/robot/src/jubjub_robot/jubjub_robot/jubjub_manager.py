@@ -40,10 +40,19 @@ from .server_adapter import ServerAdapter
 
 logger = logging.getLogger(__name__)
 
+_REAL_ASYNCIO_SLEEP = asyncio.sleep
+
 STOPPED_APPROACH_RESULTS = frozenset({
     "drop_approach_budget_exhausted", "drop_approach_target_changed",
     "drop_approach_progress_unconfirmed", "marker_views_disagree", "drop_approach_unconfirmed",
 })
+
+DROP_CHECK_TEXT = {
+    "confirmed": "상자 안에 들어간 것을 확인했어요",
+    "missed": "상자 밖에 떨어졌어요 · 확인 필요",
+    "lost": "상자에 도착하기 전에 떨어뜨린 것 같아요 · 확인 필요",
+    "unconfirmed": "투하 동작 완료 · 상자 안은 확인하지 못했어요",
+}
 
 VALID_MATERIALS = frozenset({"plastic", "can", "glass", "general"})
 
@@ -114,6 +123,7 @@ class JubjubManager:
         policy: PatrolPolicy | None = None,
         enable_2d_candidate: bool | None = None,
         enable_depth_refinement: bool | None = None,
+        direct_drop: bool | None = None,
     ) -> None:
         self.adapter = adapter
         self.policy = policy if policy is not None else PatrolPolicy.from_env()
@@ -133,6 +143,13 @@ class JubjubManager:
             if enable_depth_refinement is None
             else enable_depth_refinement
         )
+        # Direct-drop mode (no side baskets, front-mounted ArUco drop boxes): carry 1 item home in gripper.
+        self.direct_drop = (
+            os.environ.get("JUBJUB_DIRECT_DROP") == "1"
+            if direct_drop is None
+            else direct_drop
+        )
+        self._held_material: str | None = None
 
         # Patrol state
         self.state = RobotState.IDLE
@@ -442,7 +459,7 @@ class JubjubManager:
             },
         )
 
-    def status_data(self, position: Pose, battery_voltage: float) -> JsonObject:
+    def status_data(self, position: Pose | None, battery_voltage: float) -> JsonObject:
         data = {
             "state": to_server_state(self.state),
             "patrol_id": self.patrol_id,
@@ -510,6 +527,7 @@ class JubjubManager:
 
     def _clear_patrol(self, state: RobotState) -> None:
         self._front_candidate = None
+        self._held_material = None
         self._return_pending = self._stowed_awaiting_travel = False
         self.state = state
         self.set_phase("error" if state == RobotState.ERROR else "idle", "오류 정지" if state == RobotState.ERROR else "대기 중")
@@ -866,6 +884,18 @@ class JubjubManager:
                 result = await self._visit_point(point)
                 if self.shutdown_requested or self.pause_action == "reset":
                     return
+                if self.direct_drop and self._held_material is not None:
+                    if result == NavigationResult.SUCCEEDED:
+                        self.queue_event(
+                            "point_arrived",
+                            {"patrol_id": self.patrol_id, "seq": point["seq"], "result": "arrived"},
+                        )
+                    logger.info(
+                        "direct_drop_returning_home patrol_id=%s material=%s",
+                        self.patrol_id,
+                        self._held_material,
+                    )
+                    break
                 if result == NavigationResult.FAILED and not self.stop_requested and not self.waypoint_collection:
                     logger.warning("waypoint_retry patrol_id=%s seq=%s", self.patrol_id, point["seq"])
                     result = await self._visit_point(point)
@@ -1100,6 +1130,17 @@ class JubjubManager:
         return ("sort_partial" if unchecked else "sort_verified", detail)
 
     async def return_home(self, end_result: EndResult) -> None:
+        # The marker is easiest to read from afar, before the held item covers it.
+        watching = self.direct_drop and self._held_material is not None and self.bin_sorter is not None
+        if watching:
+            self.bin_sorter.start_marker_watch(self._held_material)
+        try:
+            await self._return_home(end_result)
+        finally:
+            if watching:
+                self.bin_sorter.stop_marker_watch()
+
+    async def _return_home(self, end_result: EndResult) -> None:
         if self.shutdown_requested or self.pause_action == "reset":
             return
         self._require_travel_pose()
@@ -1162,8 +1203,12 @@ class JubjubManager:
                     and self.stop_reason != "low_battery"
                     and not self.shutdown_requested
                     and self.bin_sorter is not None
-                    and self.bin_sorter.has_items()
-                    and (not self._pending_release_sides() or self.bin_sorter.sortable_sides())
+                    and (
+                        self._held_material is not None
+                        if self.direct_drop
+                        else self.bin_sorter.has_items()
+                        and (not self._pending_release_sides() or self.bin_sorter.sortable_sides())
+                    )
                 ):
                     self.set_phase("sorting_bins", "홈 도착 · ArUco 방향 정렬 및 분리배출 중")
                     try:
@@ -1206,13 +1251,26 @@ class JubjubManager:
                                     or not callable(wait_sort) or not await wait_sort()
                                     or not self.inputs.motion_ready()):
                                 raise RuntimeError("home_sort_interrupted")
-                        assisted = getattr(self.bin_sorter, "empty_with_approach", None)
-                        use_approach = (callable(assisted) and not self.stop_requested
-                                        and (end_result in ("completed", "stopped") or manual_return))
-                        operation = (assisted(self._approach_drop) if use_approach
-                                     else self.bin_sorter.empty_at_home())
+                        if self.direct_drop:
+                            direct_fn = getattr(self.bin_sorter, "direct_drop_front", None)
+                            if not callable(direct_fn):
+                                raise RuntimeError("direct_drop_front_unavailable")
+                            use_approach = (not self.stop_requested
+                                            and (end_result in ("completed", "stopped") or manual_return))
+                            operation = direct_fn(
+                                self._held_material,
+                                reposition=self._approach_drop if use_approach else None,
+                            )
+                        else:
+                            assisted = getattr(self.bin_sorter, "empty_with_approach", None)
+                            use_approach = (callable(assisted) and not self.stop_requested
+                                            and (end_result in ("completed", "stopped") or manual_return))
+                            operation = (assisted(self._approach_drop) if use_approach
+                                         else self.bin_sorter.empty_at_home())
                         sort_ok, sort_reason = await self._motion_operation(operation)
                         sort_ran = True
+                        if sort_ok and self.direct_drop:
+                            self._held_material = None
                         if getattr(self.bin_sorter, "_motion_fault", False) is True:
                             self._arm_fault = True
                         logger.info(
@@ -1231,7 +1289,14 @@ class JubjubManager:
                         sort_failure = str(error) or type(error).__name__
                         logger.exception("home_bin_sort_failed patrol_id=%s", self.patrol_id)
                 report = self._sort_report(before, sort_ran, sort_failure, approach_stopped=approach_stopped)
-                if report and report[0] == "sort_partial":
+                check = getattr(self.bin_sorter, "last_drop_check", None)
+                if report and report[0] == "sort_verified" and self.direct_drop and check in DROP_CHECK_TEXT:
+                    # An unseen item is reported for inspection, not as a failed patrol.
+                    if check == "missed":
+                        end_result = "stopped"
+                    report = ("sort_verified" if check == "confirmed" else "sort_partial",
+                              f"순찰 #{self.patrol_id} · {DROP_CHECK_TEXT[check]}")
+                elif report and report[0] == "sort_partial":
                     end_result = "stopped"
                 if end_result in ("completed", "stopped") and (sort_failure or self.unconfirmed_deposits) and not report:
                     # A stopped error closes the task as aborted on the server. Never send
@@ -1294,6 +1359,9 @@ class JubjubManager:
             if target is None:
                 return result
             await self._approach_and_pick(target, point)
+            if self.direct_drop and self._held_material is not None:
+                self.pending_tracks.clear()
+                return result
             if self.waypoint_collection:
                 # This route already reached its patrol point. Limit it to one object
                 # (including its bounded retries), not a chain of neighbor detours.
@@ -1669,12 +1737,14 @@ class JubjubManager:
                     track_id, cost, self.detour_used_m, self.max_detour_m)
 
     def _can_store(self, material: str) -> bool:
+        if self.direct_drop:
+            return self._held_material is None and material in ("plastic", "can", "general", "glass")
         can_store = getattr(self.bin_sorter, "can_store", None)
         return not callable(can_store) or can_store(material) is not False
 
     def _is_excluded_target(self, track: MapTrack) -> bool:
         """Check each sighting before selection, revisit and close confirmation."""
-        if not self._can_store(track["material"]):
+        if not self._can_store(track["material"]) or track.get("near_marker_box"):
             return True
         if not 0.0 <= self._track_z(track) <= FLOOR_MAX_Z_M:
             return True
@@ -2260,7 +2330,9 @@ class JubjubManager:
                         previous = None
                         if refinements >= 2:
                             return None
-            await asyncio.sleep(.05)
+            if self.candidate_revision != revision:
+                continue
+            await self._wait_perception(deadline)
         return None
 
     def _distinct_front_candidate(self, target):
@@ -2720,6 +2792,20 @@ class JubjubManager:
             logger.warning("gripper_release_failed: %s", error)
             return False
 
+    async def _wait_perception(self, deadline: float, step: float = 0.05) -> None:
+        """Wake immediately on new perception frames; preserve fake-sleep unit test clocks."""
+        if asyncio.sleep is not _REAL_ASYNCIO_SLEEP:
+            await asyncio.sleep(step)
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        self.perception_updated.clear()
+        try:
+            await asyncio.wait_for(self.perception_updated.wait(), timeout=min(step, remaining))
+        except asyncio.TimeoutError:
+            pass
+
     def _begin_observation(self) -> None:
         # Hardware uses ROS capture time. Offline replay inputs can omit the clock.
         reset = getattr(self.inputs, "begin_observation", None)
@@ -2765,7 +2851,14 @@ class JubjubManager:
         if msg is None:
             return False
         try:
-            grid = Grid(msg)
+            cache = getattr(self.inputs, "_grid_cache", None)
+            entry = cache.get("map_grid") if cache is not None else None
+            if entry is not None and entry[0] is msg:
+                grid = entry[1]
+            else:
+                grid = Grid(msg)
+                if cache is not None:
+                    cache["map_grid"] = (msg, grid)
             x, y = target["x"], target["y"]
             return all(0 <= grid.sample(x+dx,y+dy) <= 64
                        for dx in (-.06,0.,.06) for dy in (-.06,0.,.06))
@@ -2842,7 +2935,9 @@ class JubjubManager:
                     previous = t
                 else:
                     previous = None
-            await asyncio.sleep(.05)
+            if self.latest_tracks is not last:
+                continue
+            await self._wait_perception(deadline)
         return None
 
     def _close_grip_candidate(self, candidate: ImageCandidate, target: MapTrack) -> bool:
@@ -3155,12 +3250,12 @@ class JubjubManager:
                 if len(nearby) != 1 or not self._close_grip_candidate(nearby[0], target):
                     near_count = 0
                     prior = None
-                    await asyncio.sleep(.05)
+                    await self._wait_perception(deadline)
                     continue
                 c = nearby[0]
                 stamp = self._stamp_ns(c["stamp"])
                 if stamp <= last_stamp:
-                    await asyncio.sleep(.05)
+                    await self._wait_perception(deadline)
                     continue
                 last_stamp = stamp
                 if prior is not None and self._box_overlap(prior["bbox"], c["bbox"]) < .60:
@@ -3193,7 +3288,9 @@ class JubjubManager:
                     return "unknown"
                 if far_count >= 2:
                     return "unknown"
-            await asyncio.sleep(.05)
+            if self.candidate_revision != revision:
+                continue
+            await self._wait_perception(deadline)
         return "unknown"
 
     def _clear_post_lift_grip(self):
@@ -3539,6 +3636,22 @@ class JubjubManager:
                         break
                     if visual_status in ("absent", "held", "uncertain"):
                         logger.info("pick_transfer_decision track_id=%s status=%s", current["track_id"], visual_status)
+                        if self.direct_drop:
+                            self._clear_post_lift_grip()
+                            self._held_material = current["material"]
+                            self.handled_tracks.update(attempted_ids)
+                            if self.bin_sorter is not None:
+                                self.bin_sorter.record(current["material"])
+                                self._stowed_awaiting_travel = self._travel_pose_required
+                            success, reason = True, None
+                            deposit_incomplete = False
+                            logger.info(
+                                "direct_drop_held material=%s track_id=%s status=%s",
+                                self._held_material,
+                                current["track_id"],
+                                visual_status,
+                            )
+                            break
                         # Only grip_lost/unconfirmed are returned *after* the
                         # gripper opens over the bin and the arm retracts.
                         deposit_incomplete = True

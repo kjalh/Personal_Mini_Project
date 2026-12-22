@@ -10,6 +10,7 @@ import asyncio
 from collections import deque
 import logging
 import math
+import os
 import statistics
 import sys
 import time
@@ -19,7 +20,9 @@ import numpy as np
 
 from .robot_types import LIDAR_FAULTS
 from .bin_clearance import Clearance, tip as clearance_tip, validate as validate_clearance, segment as clearance_segment
-from .collection_geometry import GRIPPER_HELD_MAX_PULSE, MAX_FK_OFFSET_M, SCAN_PULSES, TRAVEL_PULSES
+from .collection_geometry import (
+    FRONT_BOX_DEPTH_M, FRONT_BOX_HEIGHT_M, FRONT_BOX_WIDTH_M,
+    GRIPPER_HELD_MAX_PULSE, MAX_FK_OFFSET_M, OBSERVE_PULSES, PICK_HELD_MAX_PULSE, SCAN_PULSES, TRAVEL_PULSES)
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,16 @@ BOX_MIN_X = .25  # front edge at least 20 cm ahead for a square-on approach
 BOX_AIM = .267
 BOX_FINAL_AIM = .271
 BOX_EDGE_BAND = .008
+FRONT_BOX_IN_M = .06
+FRONT_MIN_DROP_X_M = .14
+FRONT_DIRECT_AIM_X = .23
+FRONT_DIRECT_REACH_M = .275
+FRONT_REACH_SHORTFALL_M = .03  # 상자 중심보다 이만큼 앞에 놓아도 상자 안이에요 (중심은 앞면에서 6cm)
+RETURN_SIGHTING_MAX_AGE_S = 45.
+RETURN_SIGHTING_MAX_MOVE_M = 1.2
+RETURN_SIGHTING_MAX_TURN_DEG = 100.
+MAX_MARKER_BACKUPS = 2         # 마커가 안 보일 때 10cm씩 물러나 다시 찾는 횟수
+MAX_BLIND_APPROACH_M = .50     # 마커를 마지막으로 본 뒤 오도메트리만 믿고 움직일 수 있는 거리
 
 
 def box_recheck_needed(point):
@@ -263,34 +276,42 @@ def camera_floor_normal(x, y, z, w):
     return np.array([2 * (x*z - w*y), 2 * (y*z + w*x), 1 - 2 * (x*x + y*y)])
 
 
-def detect_markers_drop_points_cam(
-    bgr_image: np.ndarray,
-    camera_matrix: np.ndarray,
-    dist_coeffs: np.ndarray,
-    *,
-    target_ids: Iterable[int] = (0, 3),
-    marker_size_m: float = MARKER_SIZE_M,
-    drop_offset_m: float = MARKER_TO_DROP_M,
-    drop_height_m: float = DROP_HEIGHT_Z_M,
-    floor_normal_cam: np.ndarray | None = None,
-    upright: bool = False,
-) -> dict[int, tuple[float, float, float]]:
-    """Detect DICT_4X4_50 markers and compute each drop center in camera optical frame."""
+_COS_20_DEG = math.cos(math.radians(20))
+_SIN_20_DEG = math.sin(math.radians(20))
+_COS_25_DEG = math.cos(math.radians(25))
+_COS_30_DEG = math.cos(math.radians(30))
+_ARUCO_CACHE: tuple[object, object, object, object] | None = None
+
+
+def _get_aruco_detectors(cv2):
+    """Lazily cache DICT_4X4_50 dictionary and primary/upscale detectors."""
+    global _ARUCO_CACHE
+    if _ARUCO_CACHE is None:
+        aruco = cv2.aruco
+        dictionary = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
+        if hasattr(aruco, "ArucoDetector"):
+            base_detector = aruco.ArucoDetector(dictionary, aruco.DetectorParameters())
+            up_params = aruco.DetectorParameters()
+            up_params.adaptiveThreshWinSizeStep = 4
+            up_params.adaptiveThreshConstant = 10
+            up_detector = aruco.ArucoDetector(dictionary, up_params)
+            _ARUCO_CACHE = (dictionary, base_detector, up_detector, None)
+        else:
+            up_params = aruco.DetectorParameters_create()
+            up_params.adaptiveThreshWinSizeStep = 4
+            up_params.adaptiveThreshConstant = 10
+            _ARUCO_CACHE = (dictionary, None, None, up_params)
+    return _ARUCO_CACHE
+
+
+def _find_markers(image, allowed):
+    """Return ({id: 1x4x2 corners}, ambiguous ids), upscaling once if a wanted id is missing."""
     import cv2
 
-    allowed = set(target_ids)
-    aruco = cv2.aruco
-    dictionary = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
-    if hasattr(aruco, "ArucoDetector"):
-        detector = aruco.ArucoDetector(dictionary, aruco.DetectorParameters())
-        corners, ids, _ = detector.detectMarkers(bgr_image)
-    else:
-        corners, ids, _ = aruco.detectMarkers(bgr_image, dictionary)
-    if (camera_matrix.shape != (3, 3) or not np.isfinite(camera_matrix).all()
-            or min(camera_matrix[0, 0], camera_matrix[1, 1]) <= 0 or not np.isfinite(dist_coeffs).all()):
-        return {}
-    found = {}
-    ambiguous = set()
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    dictionary, base_detector, up_detector, up_params = _get_aruco_detectors(cv2)
+    found: dict[int, np.ndarray] = {}
+    ambiguous: set[int] = set()
 
     def collect(corners, ids, scale):
         seen = set()
@@ -306,51 +327,194 @@ def detect_markers_drop_points_cam(
                 ambiguous.add(mid)
             found.setdefault(mid, adjusted)
 
+    if base_detector is not None:
+        corners, ids, _ = base_detector.detectMarkers(gray)
+    else:
+        corners, ids, _ = cv2.aruco.detectMarkers(gray, dictionary)
     collect(corners, ids, 1.)
     # The small, foreshortened labels near the edge often miss at 640x360.
     if not allowed.issubset(found):
-        large = cv2.resize(bgr_image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-        params = aruco.DetectorParameters() if hasattr(aruco, "DetectorParameters") else aruco.DetectorParameters_create()
-        params.adaptiveThreshWinSizeStep = 4
-        params.adaptiveThreshConstant = 10
-        if hasattr(aruco, "ArucoDetector"):
-            corners, ids, _ = aruco.ArucoDetector(dictionary, params).detectMarkers(large)
+        large = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        if up_detector is not None:
+            corners, ids, _ = up_detector.detectMarkers(large)
         else:
-            corners, ids, _ = aruco.detectMarkers(large, dictionary, parameters=params)
+            corners, ids, _ = cv2.aruco.detectMarkers(large, dictionary, parameters=up_params)
         collect(corners, ids, 2.)
+    return found, ambiguous
 
-    half = marker_size_m / 2.0
+
+def box_marker_centers(image) -> list[tuple[float, float]]:
+    """Image centers of the drop-box markers visible in this frame."""
+    wanted = set(MARKER_FOR_SIDE.values())
+    found, _ = _find_markers(image, wanted)
+    return [tuple(float(v) for v in found[mid].reshape(4, 2).mean(axis=0)) for mid in wanted & found.keys()]
+
+
+def drop_zone(point, drop_xyz, *, box_in_m: float = FRONT_BOX_IN_M) -> str | None:
+    """Place a base_footprint item relative to the front-marker box: "box", "floor", or None if unclear."""
+    bearing = math.atan2(drop_xyz[1], drop_xyz[0])
+    dx, dy = point[0] - drop_xyz[0], point[1] - drop_xyz[1]
+    along = dx * math.cos(bearing) + dy * math.sin(bearing) + box_in_m  # from the marker face
+    across = abs(dy * math.cos(bearing) - dx * math.sin(bearing))
+    margin = .02
+    if (margin <= along <= FRONT_BOX_DEPTH_M and across <= FRONT_BOX_WIDTH_M / 2
+            and -.03 <= point[2] <= FRONT_BOX_HEIGHT_M + .06):
+        return "box"
+    outside = (along < -margin or along > FRONT_BOX_DEPTH_M + 2 * margin
+               or across > FRONT_BOX_WIDTH_M / 2 + 2 * margin)
+    if outside and point[2] <= .10 and math.hypot(dx, dy) <= .45:
+        return "floor"
+    return None
+
+
+def _camera_valid(camera_matrix, dist_coeffs):
+    return (camera_matrix.shape == (3, 3) and np.isfinite(camera_matrix).all()
+            and min(camera_matrix[0, 0], camera_matrix[1, 1]) > 0 and np.isfinite(dist_coeffs).all())
+
+
+def _marker_object_points(marker_size_m):
     # OpenCV ArUco corner order: TL, TR, BR, BL (+X right, +Y up/far, +Z out of marker)
-    obj_pts = np.array(
-        [
-            [-half, half, 0.0],
-            [half, half, 0.0],
-            [half, -half, 0.0],
-            [-half, -half, 0.0],
-        ],
-        dtype=np.float64,
-    )
-    local_drop = np.array([[0.0], [-drop_offset_m], [drop_height_m]], dtype=np.float64)
-    pnp_flag = getattr(cv2, "SOLVEPNP_IPPE_SQUARE", cv2.SOLVEPNP_ITERATIVE)
+    half = marker_size_m / 2.0
+    return np.array([[-half, half, 0.], [half, half, 0.], [half, -half, 0.], [-half, -half, 0.]],
+                    dtype=np.float64)
 
-    if floor_normal_cam is not None:
-        normal = np.asarray(floor_normal_cam, dtype=np.float64)
-        if normal.shape != (3,) or not np.isfinite(normal).all() or np.linalg.norm(normal) < 1e-6:
-            return {}
-        normal = normal / np.linalg.norm(normal)
-    gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY) if bgr_image.ndim == 3 else bgr_image
-    results: dict[int, tuple[float, float, float]] = {}
-    wall = {}
+
+def detect_marker_centers_cam(
+    bgr_image: np.ndarray,
+    camera_matrix: np.ndarray,
+    dist_coeffs: np.ndarray,
+    *,
+    target_ids: Iterable[int] = (0, 3),
+    marker_size_m: float = MARKER_SIZE_M,
+) -> tuple[dict[int, tuple[float, float, float]], set[int]]:
+    """Detect DICT_4X4_50 markers and return camera-frame centers (tvec) without orientation filters."""
+    import cv2
+
+    allowed = set(target_ids)
+    found, _ = _find_markers(bgr_image, allowed)
+    centers: dict[int, tuple[float, float, float]] = {}
+    if not found or not _camera_valid(camera_matrix, dist_coeffs):
+        return centers, set(found)
+    obj_pts = _marker_object_points(marker_size_m)
+    pnp_flag = getattr(cv2, "SOLVEPNP_IPPE_SQUARE", cv2.SOLVEPNP_ITERATIVE)
+    for mid in allowed & found.keys():
+        img_pts = found[mid].reshape(4, 2).astype(np.float64)
+        ok, _, tvec = cv2.solvePnP(obj_pts, img_pts, camera_matrix, dist_coeffs, flags=pnp_flag)
+        if not ok:
+            continue
+        center = tuple(float(v) for v in tvec.reshape(3))
+        if all(math.isfinite(v) for v in center) and 0.05 <= center[2] <= 2.5:
+            centers[mid] = center
+    return centers, set(found)
+
+
+def pan_pulses(degrees: float) -> tuple[int, ...]:
+    """Travel view rotated about the arm base (1000 pulses = 240 deg)."""
+    return (TRAVEL_PULSES[0] + round(degrees * 1000 / 240), *TRAVEL_PULSES[1:])
+
+
+def front_marker_drop_point(
+    marker_base_xyz: tuple[float, float, float],
+    *,
+    box_in_m: float = FRONT_BOX_IN_M,
+    drop_z_m: float = BOX_RELEASE,
+) -> tuple[float, float, float] | None:
+    """Shift a front-mounted box marker inward (+box_in_m away from robot) at safe box-rim drop height."""
+    mx, my, mz = marker_base_xyz
+    if not all(math.isfinite(v) for v in (mx, my, mz)) or mx <= 0.0:
+        return None
+    radius = math.hypot(mx, my)
+    if radius < 1e-6:
+        return None
+    dx = mx + box_in_m * (mx / radius)
+    dy = my + box_in_m * (my / radius)
+    return (dx, dy, max(MIN_DROP_Z_M, float(drop_z_m)))
+
+
+def front_box_approach_step(point: tuple[float, float, float] | None) -> tuple[float, float] | None:
+    """Compute one bounded base translation to bring a front-mounted box drop point into arm reach."""
+    if point is None or len(point) != 3 or not all(math.isfinite(v) for v in point):
+        return None
+    x, y, _ = point
+    radius = math.hypot(x, y)
+    if radius > MAX_DROP_APPROACH_RANGE_M + 1e-9:
+        return None
+    if x < FRONT_MIN_DROP_X_M:
+        back = min(0.10, max(0.05, FRONT_DIRECT_AIM_X - x))
+        return (-back, 0.0)
+    if radius <= FRONT_DIRECT_REACH_M:
+        return None
+    dx = max(0.0, x - FRONT_DIRECT_AIM_X)
+    dy = y
+    dist = math.hypot(dx, dy)
+    if dist < 0.08:
+        if x >= FRONT_MIN_DROP_X_M + 0.07:
+            return (0.07, 0.0)
+        return None
+    scale = min(1.0, 0.195 / dist)
+    return (dx * scale, dy * scale)
+
+
+def shift_by_odom(point, seen, now, *, max_move=MAX_BLIND_APPROACH_M, max_turn_deg=15.) -> tuple[float, float, float] | None:
+    """Move a base_footprint point seen at odom pose `seen` into the base frame at odom pose `now`."""
+    dx, dy = now["x"] - seen["x"], now["y"] - seen["y"]
+    turn = math.remainder(now["yaw"] - seen["yaw"], 2 * math.pi)
+    if (not all(math.isfinite(v) for v in (dx, dy, turn))
+            or math.hypot(dx, dy) > max_move or abs(turn) > math.radians(max_turn_deg)):
+        return None
+    c, s = math.cos(seen["yaw"]), math.sin(seen["yaw"])
+    x, y = point[0] - (dx * c + dy * s), point[1] - (-dx * s + dy * c)
+    c, s = math.cos(turn), math.sin(turn)
+    return x * c + y * s, -x * s + y * c, point[2]
+
+
+def detect_markers_drop_points_cam(
+    bgr_image: np.ndarray,
+    camera_matrix: np.ndarray,
+    dist_coeffs: np.ndarray,
+    *,
+    target_ids: Iterable[int] = (0, 3),
+    marker_size_m: float = MARKER_SIZE_M,
+    drop_offset_m: float = MARKER_TO_DROP_M,
+    drop_height_m: float = DROP_HEIGHT_Z_M,
+    floor_normal_cam: np.ndarray | None = None,
+    upright: bool = False,
+) -> dict[int, tuple[float, float, float]]:
+    """Detect DICT_4X4_50 markers and compute each drop center in camera optical frame."""
+    import cv2
+
+    if not _camera_valid(camera_matrix, dist_coeffs):
+        return {}
     if upright and floor_normal_cam is None:
         return {}
+    normal = None
+    if floor_normal_cam is not None:
+        normal = np.asarray(floor_normal_cam, dtype=np.float64)
+        normal_norm = float(np.linalg.norm(normal))
+        if normal.shape != (3,) or not np.isfinite(normal).all() or normal_norm < 1e-6:
+            return {}
+        normal = normal / normal_norm
+
+    allowed = set(target_ids)
+    gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY) if bgr_image.ndim == 3 else bgr_image
+    found, ambiguous = _find_markers(gray, allowed)
+    if not found:
+        return {}
+
+    obj_pts = _marker_object_points(marker_size_m)
+    local_drop = np.array([[0.0], [-drop_offset_m], [drop_height_m]], dtype=np.float64)
+    pnp_flag = getattr(cv2, "SOLVEPNP_IPPE_SQUARE", cv2.SOLVEPNP_ITERATIVE)
+    subpix_criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 20, .01)
+
+    results: dict[int, tuple[float, float, float]] = {}
+    wall = {}
     for mid, corner in found.items():
         if mid not in allowed or mid in ambiguous:
             continue
         img_pts = corner.reshape(4, 2).astype(np.float64)
         # A one-pixel error on a small foreshortened label gets amplified
         # by the 11 cm offset. Limit how far a highlight can pull a corner.
-        refined = cv2.cornerSubPix(gray, img_pts.astype(np.float32), (2, 2), (-1, -1),
-                                   (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 20, .01))
+        refined = cv2.cornerSubPix(gray, img_pts.astype(np.float32), (2, 2), (-1, -1), subpix_criteria)
         if np.max(np.linalg.norm(refined - img_pts, axis=1)) <= 2.5:
             img_pts = refined.astype(np.float64)
         # Planar PnP can return two poses. A low image error alone may
@@ -365,11 +529,11 @@ def detect_markers_drop_points_cam(
                 continue
             rotation, _ = cv2.Rodrigues(rvec)
             if upright:
-                if (abs(normal @ rotation[:, 2]) > math.sin(math.radians(20))
-                        or normal @ rotation[:, 1] < math.cos(math.radians(25))
+                if (abs(normal @ rotation[:, 2]) > _SIN_20_DEG
+                        or normal @ rotation[:, 1] < _COS_25_DEG
                         or rotation[:, 2] @ tvec.ravel() >= 0):
                     continue
-            elif floor_normal_cam is not None and normal @ rotation[:, 2] < math.cos(math.radians(20)):
+            elif normal is not None and normal @ rotation[:, 2] < _COS_20_DEG:
                 continue
             poses.append((float(error), rotation, tvec))
         if not poses:
@@ -387,14 +551,15 @@ def detect_markers_drop_points_cam(
         if 0 in wall and 3 in wall:
             across = wall[3][0]-wall[0][0]
             common = np.cross(across,normal)
-            if np.linalg.norm(common)<.14 or abs(across @ normal)>.06:
+            common_norm = float(np.linalg.norm(common))
+            if common_norm < .14 or abs(across @ normal) > .06:
                 return {}
-            common /= np.linalg.norm(common)
+            common /= common_norm
         for mid,(center,face) in wall.items():
             outward = face - normal*(face @ normal)
             outward /= np.linalg.norm(outward)
             if common is not None:
-                if common @ outward < math.cos(math.radians(25)):
+                if common @ outward < _COS_25_DEG:
                     continue
                 outward = common
             # Keep the observed marker height until transformed to base_footprint.
@@ -730,6 +895,10 @@ class BinSorter:
         self._recovery_deadline = 0.
         self._expected_arm = TRAVEL_PULSES
         self._drop_active = False
+        self._bridge = None
+        self.last_drop_check: str | None = None
+        self._marker_watch = None      # background marker reading during the drive home
+        self._return_sighting = None   # (drop point, odom pose, monotonic time, marker id)
 
     def can_store(self, material: str) -> bool:
         side = BIN_OF.get(material)
@@ -958,13 +1127,93 @@ class BinSorter:
         logger.error("bin_sorter_lidar_timeout")
         return False
 
+    def _get_bridge(self):
+        bridge = getattr(self, "_bridge", None)
+        if bridge is None:
+            from cv_bridge import CvBridge
+            bridge = CvBridge()
+            self._bridge = bridge
+        return bridge
+
+    def _camera_arrays(self, info):
+        """Intrinsics as arrays, rebuilt only when the calibration changes."""
+        key = (tuple(info.k), tuple(info.d))
+        cached = getattr(self, "_camera_cache", None)
+        if cached is None or cached[0] != key:
+            k = np.array(info.k, dtype=np.float64).reshape(3, 3)
+            d = np.array(info.d, dtype=np.float64) if len(info.d) else np.zeros(5, dtype=np.float64)
+            self._camera_cache = cached = (key, k, d)
+        return cached[1], cached[2]
+
+    @staticmethod
+    def _to_base(points, frame_id, tf):
+        """Transform {id: camera xyz} into finite base_footprint points."""
+        from geometry_msgs.msg import PointStamped
+        from tf2_geometry_msgs import do_transform_point
+
+        result = {}
+        for mid, (x, y, z) in points.items():
+            pt = PointStamped()
+            pt.header.frame_id = frame_id
+            pt.point.x, pt.point.y, pt.point.z = x, y, z
+            base = do_transform_point(pt, tf).point
+            if all(math.isfinite(v) for v in (base.x, base.y, base.z)):
+                result[mid] = (float(base.x), float(base.y), float(base.z))
+        return result
+
+    async def sample_view(self, target_ids, detect, *, timeout_s: float, enough: int = 5):
+        """Collect {id: [base xyz]} from new frames of one stationary view.
+
+        detect(bgr, k, d, rotation) returns {id: camera xyz}.
+        """
+        from rclpy.time import Time
+        from tf2_ros import TransformException
+
+        self._ensure_camera()
+        samples: dict[int, list[tuple[float, float, float]]] = {}
+        last_ns = self.node.get_clock().now().nanoseconds - 1
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            rgb, info = self._rgb_msg, self._cam_info
+            if rgb is not None and info is not None:
+                stamp, frame_id = rgb.header.stamp, rgb.header.frame_id
+                capture_ns = stamp.sec * 10**9 + stamp.nanosec
+                if (capture_ns > last_ns and frame_id
+                        and (info.width, info.height) == (rgb.width, rgb.height)):
+                    last_ns = capture_ns
+                    try:
+                        lookup = self.node.tf_buffer.lookup_transform
+                        try:
+                            tf = lookup("base_footprint", frame_id, Time.from_msg(stamp))
+                        except TransformException:
+                            tf = lookup("base_footprint", frame_id, Time())
+                        bgr = self._get_bridge().imgmsg_to_cv2(rgb, desired_encoding="bgr8")
+                        found = detect(bgr, *self._camera_arrays(info), tf.transform.rotation)
+                        for mid, point in self._to_base(found, frame_id, tf).items():
+                            samples.setdefault(mid, []).append(point)
+                    except Exception as exc:
+                        logger.debug("bin_sorter_view_error: %s", exc)
+            if all(len(samples.get(mid, ())) >= enough for mid in target_ids):
+                break
+            await asyncio.sleep(0.03)
+        return samples
+
+    async def sample_front_markers(self, target_ids, *, box_in_m: float, marker_size_m: float, timeout_s: float,
+                                   enough: int = 5):
+        """Observe front-mounted markers and return {id: [drop point inside the box]}."""
+        def detect(bgr, k, d, _rotation):
+            return detect_marker_centers_cam(bgr, k, d, target_ids=target_ids, marker_size_m=marker_size_m)[0]
+
+        views = await self.sample_view(target_ids, detect, timeout_s=timeout_s, enough=enough)
+        shifted = {mid: [front_marker_drop_point(p, box_in_m=box_in_m) for p in rows]
+                   for mid, rows in views.items()}
+        return {mid: [p for p in rows if p is not None] for mid, rows in shifted.items()}
+
     def _current_bgr_frame(self) -> np.ndarray | None:
         if self.dry_run or self._rgb_msg is None:
             return None
         try:
-            from cv_bridge import CvBridge
-
-            return CvBridge().imgmsg_to_cv2(self._rgb_msg, desired_encoding="bgr8")
+            return self._get_bridge().imgmsg_to_cv2(self._rgb_msg, desired_encoding="bgr8")
         except Exception:
             return None
 
@@ -1132,15 +1381,12 @@ class BinSorter:
 
     async def scan_markers(self, timeout_s: float = 3.0, target_ids=None) -> dict[int, tuple[float, float, float]]:
         """Scan ArUco ID 0 and ID 3 over multiple frames and return median base_footprint drop points."""
-        from cv_bridge import CvBridge
-        from geometry_msgs.msg import PointStamped
         from rclpy.time import Time
-        from tf2_geometry_msgs import do_transform_point
         from tf2_ros import TransformException
 
         self._ensure_camera()
         self.last_marker_checks.clear()
-        bridge = CvBridge()
+        bridge = self._get_bridge()
         samples: dict[int, list[tuple[float, float, float]]] = {}
         wanted = set(MARKER_FOR_SIDE.values() if target_ids is None else target_ids)
         after_ns = self.node.get_clock().now().nanoseconds
@@ -1183,24 +1429,19 @@ class BinSorter:
                     recovered += 1
                 try:
                     bgr = bridge.imgmsg_to_cv2(rgb, desired_encoding="bgr8")
-                    k = np.array(info.k, dtype=np.float64).reshape(3, 3)
-                    d = np.array(info.d, dtype=np.float64) if len(info.d) else np.zeros(5, dtype=np.float64)
                     q = tf.transform.rotation
                     normal = camera_floor_normal(q.x, q.y, q.z, q.w)
                     if normal is None:
                         break
                     cam_pts = detect_markers_drop_points_cam(
-                        bgr, k, d, target_ids=wanted | {0, 3}, floor_normal_cam=normal, upright=True)
+                        bgr, *self._camera_arrays(info), target_ids=wanted | {0, 3},
+                        floor_normal_cam=normal, upright=True)
                     if cam_pts:
-                        capture_points = {}
-                        for mid, (cx, cy, cz) in cam_pts.items():
-                            pt = PointStamped()
-                            pt.header.frame_id = src_frame
-                            pt.point.x, pt.point.y, pt.point.z = cx, cy, cz
-                            base_pt = do_transform_point(pt, tf).point
-                            if all(math.isfinite(v) for v in (base_pt.x, base_pt.y, base_pt.z)):
-                                if BOX_RIM <= base_pt.z <= .55:
-                                    capture_points[mid] = (base_pt.x, base_pt.y, BOX_RELEASE)
+                        capture_points = {
+                            mid: (x, y, BOX_RELEASE)
+                            for mid, (x, y, z) in self._to_base(cam_pts, src_frame, tf).items()
+                            if BOX_RIM <= z <= .55
+                        }
                         for mid, point in capture_points.items():
                             samples.setdefault(mid, []).append(point)
                         if 0 in capture_points and 3 in capture_points:
@@ -1720,6 +1961,8 @@ class BinSorter:
                         incomplete.append(side + ":camera_unavailable")
                         break
                     order = detect_bin_sweep_order(before, side)
+                    before_color = None
+                    before_texture = None
                     gripped = False
                     used_slots = set()
                     for slot_name in order:
@@ -1749,18 +1992,21 @@ class BinSorter:
                             if not self.dry_run:
                                 lifted = await self._fresh_hover_frame()
                                 # A caught rim can hide the colored item instead of lifting it.
-                                color = bin_foreground(before).mean()
+                                if before_color is None:
+                                    before_color = bin_foreground(before).mean()
                                 def texture(frame):
                                     if frame is None:
                                         return 0.
                                     import cv2
                                     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                                     return float(cv2.Laplacian(gray, cv2.CV_32F).var())
-                                flat_occlusion = texture(before) >= 25 and texture(lifted) < .08 * texture(before)
+                                if before_texture is None:
+                                    before_texture = texture(before)
+                                flat_occlusion = before_texture >= 25 and texture(lifted) < .08 * before_texture
                                 shifted = bin_structure_match(before, lifted).get("shifted", False)
                                 if shifted:
                                     logger.warning("bin_sorter_rim_displaced side=%s slot=%s", side, slot_name)
-                                if lifted is None or shifted or flat_occlusion or (color >= 0.08 and bin_foreground(lifted).mean() < .4 * color):
+                                if lifted is None or shifted or flat_occlusion or (before_color >= 0.08 and bin_foreground(lifted).mean() < .4 * before_color):
                                     logger.warning("bin_sorter_grasp_occluded side=%s slot=%s", side, slot_name)
                                     self.unverified_sides.add(side)
                                     if not await self._move_steps((GRIPPER_OPEN_PULSE, 0.6)):
@@ -1769,16 +2015,19 @@ class BinSorter:
                                         return False, "camera_unavailable"
                                     # The bin itself may have moved. A pre-grasp slot order
                                     # is unsafe to reuse until the view has recovered.
+                                    restored_cache = [None, False]
                                     def restored(frame):
+                                        if frame is not None and frame is restored_cache[0]:
+                                            return restored_cache[1]
                                         color_restored = bin_view_restored(before, frame)
                                         structure = bin_structure_match(before, frame)
                                         logger.info("bin_sorter_view_check side=%s slot=%s stamp_ns=%s "
                                                     "color_restored=%s structure=%s", side, slot_name,
                                                     getattr(self, "_last_hover_stamp_ns", None),
                                                     color_restored, structure)
-                                        if structure.get('shifted') or (shifted and not structure['ok']):
-                                            return False
-                                        return color_restored or structure['ok']
+                                        ok_view = False if (structure.get('shifted') or (shifted and not structure['ok'])) else (color_restored or structure['ok'])
+                                        restored_cache[0], restored_cache[1] = frame, ok_view
+                                        return ok_view
                                     # Use the existing 0.8s fresh-frame window, at most
                                     # two captures. No arm target or duration is added.
                                     reopened = await self._fresh_hover_frame(accept=restored)
@@ -1796,6 +2045,8 @@ class BinSorter:
                                         return False, "bin_recovery_pose_unconfirmed"
                                     self.unverified_sides.discard(side)
                                     before = reopened
+                                    before_color = None
+                                    before_texture = None
                                     # Recompute the remaining sweep order from this
                                     # visible configuration, keeping each slot single-use.
                                     order[order.index(slot_name)+1:] = [name for name in detect_bin_sweep_order(reopened, side) if name not in used_slots]
@@ -1834,6 +2085,351 @@ class BinSorter:
             if not self._motion_fault and not await self._move_steps((TRAVEL_PULSES, 1.3)):
                 raise RuntimeError("travel_pose_unconfirmed")
 
+    async def _solve_direct_ik(
+        self,
+        xyz: tuple[float, float, float],
+        *,
+        pitch: float = 60.0,
+        pitch_range: tuple[float, float] = (30.0, 80.0),
+    ) -> tuple[int, ...] | None:
+        if self.dry_run:
+            return FALLBACK_DROP_PULSES["left" if xyz[1] >= 0 else "right"]
+        from kinematics_msgs.srv import SetRobotPose
+        from .navigator import await_ros_future
+
+        self._ensure_ros_io()
+        if not self._ik_client.service_is_ready():
+            return None
+        ox, oy, oz = self.fk_offset
+        req = SetRobotPose.Request(
+            position=[float(xyz[0] - ox), float(xyz[1] - oy), float(xyz[2] - oz)],
+            pitch=float(pitch),
+            pitch_range=[float(pitch_range[0]), float(pitch_range[1])],
+            resolution=2.0,
+        )
+        try:
+            res = await asyncio.wait_for(await_ros_future(self._ik_client.call_async(req)), timeout=3.0)
+        except Exception as exc:
+            logger.warning("bin_sorter_direct_ik_error xyz=%s error=%s", xyz, exc)
+            return None
+        if res is None or not res.success or len(res.pulse) != 5:
+            return None
+        pulses = tuple(int(round(v)) for v in res.pulse)
+        return pulses if all(2 <= v <= 998 for v in pulses) else None
+
+    async def _scan_front_marker(
+        self,
+        marker_id: int,
+        *,
+        box_in_m: float,
+        drop_z_m: float,
+        marker_size_m: float,
+        quick: bool = False,
+    ) -> tuple[int, tuple[float, float, float] | None, str | None]:
+        """Scan one front-mounted box marker. The first view that reads it wins.
+
+        A held item hangs at the bottom of the image. OBSERVE looks farther down, which puts
+        a near marker higher in the image, above the item. quick skips the remaining views.
+        """
+        if not await self._move_steps((TRAVEL_PULSES, 1.3)):
+            raise RuntimeError("travel_pose_unconfirmed")
+        if not await self._calibrate_fk_offset(TRAVEL_PULSES):
+            raise RuntimeError("drop_calibration_unconfirmed")
+        if self.dry_run:
+            return 3, (0.24, 0.08 if marker_id == 0 else -0.08, drop_z_m), None
+
+        async def observe(timeout_s):
+            samples = (await self.sample_front_markers(
+                (marker_id,), box_in_m=box_in_m, marker_size_m=marker_size_m, timeout_s=timeout_s
+            )).get(marker_id, [])
+            raw, point, reason = marker_assessment(samples)
+            if point is not None:
+                raw = (point[0], point[1], max(MIN_DROP_Z_M, float(drop_z_m)))
+            return len(samples), raw, reason
+
+        best = await observe(3.0)
+        views = ((OBSERVE_PULSES, 1.2), (SCAN_PULSES, 0.9), (pan_pulses(20), 0.9), (pan_pulses(-20), 0.9))
+        for view, duration in views[:1] if quick else views:
+            if best[1] is not None:
+                break
+            if not await self._move_steps((view, duration)):
+                break
+            seen = await observe(2.0)
+            if seen[1] is not None or seen[0] > best[0]:
+                best = seen
+        return best
+
+    def _odom_pose(self) -> dict[str, float] | None:
+        """Fresh wheel odometry, or None. Never fall back to an old pose."""
+        ready = getattr(self.node, "local_odom_ready", None)
+        pose = getattr(self.node, "odom_position", None)
+        if not isinstance(pose, dict) or not callable(ready) or not ready():
+            return None
+        return dict(pose)
+
+    def start_marker_watch(self, material: str | None) -> None:
+        """Read the box marker as soon as it shows up on the drive home. Never moves anything."""
+        self.stop_marker_watch()
+        self._return_sighting = None
+        side = BIN_OF.get(material)
+        if side is not None and not self.dry_run:
+            self._marker_watch = asyncio.create_task(self._watch_marker(MARKER_FOR_SIDE[side]))
+
+    def stop_marker_watch(self) -> None:
+        task, self._marker_watch = self._marker_watch, None
+        if task is not None:
+            task.cancel()
+
+    async def _watch_marker(self, marker_id: int) -> None:
+        box_in = float(os.environ.get("JUBJUB_FRONT_BOX_IN_M", FRONT_BOX_IN_M))
+        size = float(os.environ.get("JUBJUB_MARKER_SIZE_M", MARKER_SIZE_M))
+        rows: list = []
+        while True:
+            try:
+                found = (await self.sample_front_markers(
+                    (marker_id,), box_in_m=box_in, marker_size_m=size, timeout_s=.5, enough=1)).get(marker_id)
+                odom = self._odom_pose()
+                if found and odom is not None:
+                    rows = [*rows[-7:], (found[-1], odom)]
+                    here = [shift_by_odom(p, seen, odom) for p, seen in rows]
+                    raw = marker_assessment([p for p in here if p is not None])[0]
+                    if raw is not None and math.hypot(raw[0], raw[1]) <= MAX_DROP_APPROACH_RANGE_M:
+                        if self._return_sighting is None:
+                            logger.info("direct_drop_marker_seen_on_return marker=%d raw=%s", marker_id, raw)
+                        self._return_sighting = (raw, odom, time.monotonic(), marker_id)
+            except Exception as exc:
+                logger.debug("direct_drop_marker_watch_error: %s", exc)
+            await asyncio.sleep(.1)
+
+    def _open_approach_step(self, step, raw):
+        """The planned forward step, or the longest shorter one the map accepts.
+
+        Near the wall the full step can end in a blocked cell, though a shorter one already
+        brings the box within reach.
+        """
+        navigator = getattr(getattr(self.node, "manager", None), "navigator", None)
+        pose = getattr(self.node, "position", None)
+        if navigator is None or not isinstance(pose, dict):
+            return step
+
+        def is_open(dx, dy):
+            c, s = math.cos(pose["yaw"]), math.sin(pose["yaw"])
+            return all(navigator.approach_allowed(pose["x"] + (dx * c - dy * s) * k / 10,
+                                                  pose["y"] + (dx * s + dy * c) * k / 10)
+                       for k in range(1, 11))
+
+        length = math.hypot(*step)
+        shorter = [(step[0] * m / length, step[1] * m / length)
+                   for m in (.18, .16, .14, .12, .10, .08) if m < length - .005]
+        for option in (step, *shorter, (.07, 0.0)):
+            if is_open(*option):
+                if option != step:
+                    logger.info("direct_drop_front_shorter_step raw=%s planned=%s used=%s", raw, step, option)
+                return option
+        logger.warning("direct_drop_front_blocked raw=%s planned=%s pose=%s", raw, step, pose)
+        return None
+
+    def _take_return_sighting(self, marker_id: int):
+        """The marker read on the drive home, moved to the current pose, or None."""
+        self.stop_marker_watch()
+        seen, self._return_sighting = self._return_sighting, None
+        odom = self._odom_pose()
+        if (seen is None or odom is None or seen[3] != marker_id
+                or time.monotonic() - seen[2] > RETURN_SIGHTING_MAX_AGE_S):
+            return None
+        point = shift_by_odom(seen[0], seen[1], odom, max_move=RETURN_SIGHTING_MAX_MOVE_M,
+                              max_turn_deg=RETURN_SIGHTING_MAX_TURN_DEG)
+        logger.info("direct_drop_return_sighting marker=%d seen=%s now=%s", marker_id, seen[0], point)
+        return None if point is None else (point, odom)
+
+    def drop_zone_items(self, drop_xyz, *, box_in_m: float) -> dict[str, list[tuple[float, float, float]]]:
+        """Currently observed trash in and beside the box, in base_footprint."""
+        from rclpy.time import Time
+
+        zones: dict[str, list[tuple[float, float, float]]] = {"box": [], "floor": []}
+        tracks = getattr(getattr(self.node, "manager", None), "latest_tracks", None)
+        if self.dry_run or not isinstance(tracks, list):
+            return zones
+        for source, keys in (("odom", ("odom_x", "odom_y", "odom_z")), ("map", ("x", "y", "z"))):
+            points = {i: tuple(float(t[k]) for k in keys) for i, t in enumerate(tracks)
+                      if t["observed"] and t["material"] in BIN_OF and ("odom_x" in t) == (source == "odom")}
+            if not points:
+                continue
+            try:
+                tf = self.node.tf_buffer.lookup_transform("base_footprint", source, Time())
+            except Exception as exc:
+                logger.info("drop_check_transform_unavailable %s", exc)
+                continue
+            for point in self._to_base(points, source, tf).values():
+                zone = drop_zone(point, drop_xyz, box_in_m=box_in_m)
+                if zone is not None:
+                    zones[zone].append(point)
+        return zones
+
+    async def confirm_drop(self, drop_xyz, before, *, box_in_m: float) -> str:
+        """Look into the box after release: "confirmed", "missed" (new item beside it) or "unconfirmed"."""
+        begin = getattr(self.node, "begin_observation", None)
+        if self.dry_run or not callable(begin):
+            return "unconfirmed"
+        manager = self.node.manager
+        for view in (SCAN_PULSES, OBSERVE_PULSES):
+            if not await self._move_steps((view, 1.2)):
+                return "unconfirmed"
+            begin()
+            last = manager.latest_tracks
+            votes = {"box": 0, "floor": 0}
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and self._motion_allowed():
+                if manager.latest_tracks is not last:
+                    last = manager.latest_tracks
+                    now = self.drop_zone_items(drop_xyz, box_in_m=box_in_m)
+                    # Old contents and litter that was already there prove nothing about this item.
+                    votes["box"] += len(now["box"]) > len(before["box"])
+                    votes["floor"] += any(all(math.dist(p[:2], q[:2]) > .10 for q in before["floor"])
+                                          for p in now["floor"])
+                    if max(votes.values()) >= 3:
+                        break
+                await asyncio.sleep(.03)
+            logger.info("drop_check view=%s votes=%s before=%s", view, votes, {k: len(v) for k, v in before.items()})
+            if votes["floor"] >= 2:
+                return "missed"
+            if votes["box"] >= 2:
+                return "confirmed"
+        return "unconfirmed"
+
+    async def direct_drop_front(
+        self,
+        material: str,
+        reposition=None,
+        *,
+        box_in_m: float | None = None,
+        drop_z_m: float | None = None,
+        marker_size_m: float | None = None,
+    ) -> tuple[bool, str | None]:
+        """Drop an item already held in the gripper onto a front-mounted ArUco box (no side bins)."""
+        side = BIN_OF.get(material)
+        if side is None:
+            return False, f"unknown_material:{material}"
+        marker_id = MARKER_FOR_SIDE[side]
+        def setting(value, name, default):
+            return float(os.environ.get(name, default) if value is None else value)
+
+        box_in = setting(box_in_m, "JUBJUB_FRONT_BOX_IN_M", FRONT_BOX_IN_M)
+        marker_size = setting(marker_size_m, "JUBJUB_MARKER_SIZE_M", MARKER_SIZE_M)
+        safe_z = max(MIN_DROP_Z_M, setting(drop_z_m, "JUBJUB_FRONT_DROP_Z_M", FRONT_BOX_HEIGHT_M + .11))
+
+        moves = 0
+        total = 0.0
+        self.last_drop_check = None
+        deadline = time.monotonic() + MAX_DROP_APPROACH_SECONDS
+        try:
+            drop_xyz: tuple[float, float, float] | None = None
+            # (drop point, odom pose) of the last full marker reading
+            sighting = self._take_return_sighting(marker_id)
+            backups = 0
+            while True:
+                count, raw, reason = await self._scan_front_marker(
+                    marker_id, box_in_m=box_in, drop_z_m=safe_z, marker_size_m=marker_size,
+                    quick=sighting is not None or backups > 0,
+                )
+                logger.info(
+                    "direct_drop_front_scan material=%s marker=%d count=%d raw=%s reason=%s",
+                    material, marker_id, count, raw, reason,
+                )
+                odom = self._odom_pose()
+                if raw is not None:
+                    sighting = (raw, odom) if odom is not None else None
+                elif sighting is not None and odom is not None:
+                    # Close to the box the low marker leaves the camera view.
+                    raw = shift_by_odom(*sighting, odom)
+                    logger.info("direct_drop_front_from_memory marker=%d seen=%s now=%s",
+                                marker_id, sighting[0], raw)
+                step = None
+                if raw is None:
+                    # Too close, or hidden behind the held item: look again from farther away.
+                    navigator = getattr(getattr(self.node, "manager", None), "navigator", None)
+                    if (sighting is not None or backups >= MAX_MARKER_BACKUPS or not callable(reposition)
+                            or navigator is None or not navigator.drop_reverse_clear(.10)):
+                        return False, f"{side}:marker_unconfirmed"
+                    backups += 1
+                    step = (-.10, 0.0)
+                elif raw[0] >= FRONT_MIN_DROP_X_M and math.hypot(raw[0], raw[1]) <= MAX_ARM_REACH_M:
+                    drop_xyz = (raw[0], raw[1], safe_z)
+                    break
+
+                if step is None and callable(reposition):
+                    step = front_box_approach_step(raw)
+                    if step is not None and step[0] > 0:
+                        step = self._open_approach_step(step, raw)
+                if step is None:
+                    # Allow a gentle bearing clamp when already close to arm reach (no box collision).
+                    # Farther than the shortfall, the item would land in front of the box.
+                    radius = math.hypot(raw[0], raw[1])
+                    if radius > FRONT_DIRECT_REACH_M + FRONT_REACH_SHORTFALL_M:
+                        return False, "drop_approach_unconfirmed"
+                    if raw[0] >= FRONT_MIN_DROP_X_M:
+                        clamped = clamp_to_arm_reach((raw[0], raw[1], safe_z), max_reach=FRONT_DIRECT_REACH_M, min_z=MIN_DROP_Z_M)
+                        if clamped[0] >= FRONT_MIN_DROP_X_M:
+                            drop_xyz = clamped
+                            break
+                    return False, f"{side}:{'drop_too_close' if raw[0] < FRONT_MIN_DROP_X_M else 'marker_unconfirmed'}"
+
+                step_dist = math.hypot(*step)
+                if (
+                    moves >= MAX_DROP_APPROACH_STEPS
+                    or total + step_dist > MAX_DROP_APPROACH_TRAVEL_M + 1e-9
+                    or time.monotonic() >= deadline
+                ):
+                    return False, "drop_approach_budget_exhausted"
+
+                if step[0] < 0:
+                    manager = getattr(self.node, "manager", None)
+                    if manager is not None and manager.navigator is not None and not manager.navigator.drop_reverse_clear(-step[0]):
+                        return False, f"{side}:drop_too_close"
+
+                # A lower or panned scan view may have found the marker. Never drive in that pose.
+                if self._expected_arm != TRAVEL_PULSES and not await self._move_steps((TRAVEL_PULSES, 1.0)):
+                    return False, "drop_approach_unconfirmed"
+                logger.info("direct_drop_front_approach step=%d offset=%s", moves + 1, step)
+                if not await reposition(*step):
+                    return False, "drop_approach_unconfirmed"
+                moves += 1
+                total += step_dist
+
+            drop_pulses = await self._solve_direct_ik(drop_xyz)
+            if drop_pulses is None:
+                return False, f"{side}:drop_pose_unconfirmed"
+
+            approach_xyz = (drop_xyz[0], drop_xyz[1], min(0.30, drop_xyz[2] + 0.06))
+            approach_pulses = await self._solve_direct_ik(approach_xyz)
+
+            before = self.drop_zone_items(drop_xyz, box_in_m=box_in)
+            above = [(approach_pulses, 1.4)] if approach_pulses is not None else []
+            self._drop_active = True
+            try:
+                if not await self._move_steps(*above, (drop_pulses, 1.4)):
+                    return False, "drop_pose_unconfirmed"
+                # Opening over the box is safe either way. The reading only tells what was released.
+                held = None if self.dry_run else await self._transfer_grip(side, "drop")
+                if not await self._move_steps((GRIPPER_OPEN_PULSE, 0.7), *above):
+                    return False, "drop_pose_unconfirmed"
+            finally:
+                self._drop_active = False
+
+            if self.bins[side]:
+                self.bins[side].pop()
+            seen = await self.confirm_drop(drop_xyz, before, box_in_m=box_in)
+            lost = held is not None and not 155 < held <= PICK_HELD_MAX_PULSE
+            self.last_drop_check = "lost" if lost and seen == "unconfirmed" else seen
+            logger.info("direct_drop_front_complete material=%s marker=%d xyz=%s grip=%s check=%s",
+                        material, marker_id, drop_xyz, held, self.last_drop_check)
+            if self._motion_fault:
+                return False, "drop_check_pose_unconfirmed"
+            return True, None
+        finally:
+            if not self._motion_fault and not await self._move_steps((TRAVEL_PULSES, 1.3)):
+                raise RuntimeError("travel_pose_unconfirmed")
+
 
 async def _cli_main() -> None:
     """Standalone test CLI: python3 -m jubjub_robot.bin_sorter [--scan-only] [--dry-run] [--side left|right]."""
@@ -1856,12 +2452,9 @@ async def _cli_main() -> None:
     node._tf_listener = TransformListener(node.tf_buffer, node)
     sorter = BinSorter(node, dry_run=args.dry_run)
 
-    async def spin():
-        while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.05)
-            await asyncio.sleep(0)
+    from .main import spin_ros
 
-    spin_task = asyncio.create_task(spin())
+    spin_task = asyncio.create_task(spin_ros(node))
     try:
         if args.passive:
             points = await sorter.scan_markers(timeout_s=4.0)

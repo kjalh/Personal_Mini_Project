@@ -3,7 +3,6 @@ import math
 from types import SimpleNamespace as NS
 
 import numpy as np
-from scipy import ndimage
 
 from .patrol_goal import BASE_RADIUS, Grid
 
@@ -15,22 +14,72 @@ def raw_grid(msg):
                            resolution=m.resolution)), frame="odom")
 
 
+_FOOTPRINT_OFFSETS: dict[tuple[int, float], tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _footprint_offsets(n: int, res: float) -> tuple[np.ndarray, np.ndarray]:
+    key = (n, res)
+    cached = _FOOTPRINT_OFFSETS.get(key)
+    if cached is None:
+        idx = np.arange(-n, n + 1)
+        cached = (idx, idx.astype(np.float64) * res)
+        if len(_FOOTPRINT_OFFSETS) < 32:
+            _FOOTPRINT_OFFSETS[key] = cached
+    return cached
+
+
 def footprint_clear(grid, xy, low, high):
     """Check every cell intersecting a .16 m disc, including unknown map edges."""
-    if not all(math.isfinite(v) for v in xy):
+    x, y = float(xy[0]), float(xy[1])
+    if not (math.isfinite(x) and math.isfinite(y)):
         return False
-    i, j = grid.indices(*xy)
-    n = math.ceil(BASE_RADIUS / grid.res) + 1
-    ii, jj = np.meshgrid(np.arange(i-n, i+n+1), np.arange(j-n, j+n+1), indexing="ij")
-    dx, dy = (jj+.5)*grid.res, (ii+.5)*grid.res
-    xx = grid.x + grid.c*dx - grid.s*dy
-    yy = grid.y + grid.s*dx + grid.c*dy
-    hit = (xx-xy[0])**2 + (yy-xy[1])**2 <= (BASE_RADIUS+grid.res/math.sqrt(2))**2
+    res = grid.res
+    dx0, dy0 = x - grid.x, y - grid.y
+    u_local = grid.c * dx0 + grid.s * dy0
+    v_local = -grid.s * dx0 + grid.c * dy0
+    i = math.floor(v_local / res)
+    j = math.floor(u_local / res)
     h, w = grid.cells.shape
-    if np.any(hit & ((ii < 0) | (ii >= h) | (jj < 0) | (jj >= w))):
+    if not (0 <= i < h and 0 <= j < w):
         return False
-    cells = grid.cells[np.clip(ii[hit], 0, h-1), np.clip(jj[hit], 0, w-1)]
-    return bool(cells.size and np.all((cells >= low) & (cells <= high)))
+    center_val = int(grid.cells[i, j])
+    if not (low <= center_val <= high):
+        return False
+
+    n = math.ceil(BASE_RADIUS / res) + 1
+    i0, i1 = i - n, i + n + 1
+    j0, j1 = j - n, j + n + 1
+    r_sq = (BASE_RADIUS + res / math.sqrt(2)) ** 2
+    idx_off, m_off = _footprint_offsets(n, res)
+    dy_base = (i + 0.5) * res - v_local
+    dx_base = (j + 0.5) * res - u_local
+
+    if i0 >= 0 and i1 <= h and j0 >= 0 and j1 <= w:
+        patch = grid.cells[i0:i1, j0:j1]
+        if int(patch.min()) >= low and int(patch.max()) <= high:
+            return True
+        dy_sq = (dy_base + m_off) ** 2
+        dx_sq = (dx_base + m_off) ** 2
+        hit = (dy_sq[:, None] + dx_sq[None, :]) <= r_sq
+        bad = (patch < low) | (patch > high)
+        return not bool(np.any(hit & bad))
+
+    ii = i + idx_off
+    jj = j + idx_off
+    dy_sq = (dy_base + m_off) ** 2
+    dx_sq = (dx_base + m_off) ** 2
+    hit = (dy_sq[:, None] + dx_sq[None, :]) <= r_sq
+    oob = ((ii < 0) | (ii >= h))[:, None] | ((jj < 0) | (jj >= w))[None, :]
+    if np.any(hit & oob):
+        return False
+    in_i0, in_i1 = max(0, i0), min(h, i1)
+    in_j0, in_j1 = max(0, j0), min(w, j1)
+    if in_i0 >= in_i1 or in_j0 >= in_j1:
+        return False
+    sub_hit = hit[in_i0 - i0 : in_i1 - i0, in_j0 - j0 : in_j1 - j0]
+    sub_patch = grid.cells[in_i0:in_i1, in_j0:in_j1]
+    bad = (sub_patch < low) | (sub_patch > high)
+    return not bool(np.any(sub_hit & bad))
 
 
 def in_odom(xy, pose, odom):
@@ -53,11 +102,20 @@ def escape_progress(before, current, signed):
 
 
 def physical_clear(static, local, points, pose, odom):
-    return bool(points) and all(
-        footprint_clear(static, p, 0, 64)
-        and footprint_clear(local, in_odom(p, pose, odom), 0, 253)
-        and 0 <= local.sample(*in_odom(p, pose, odom)) < 253
-        for p in points)
+    if not points:
+        return False
+    a = odom["yaw"] - pose["yaw"]
+    c, s = math.cos(a), math.sin(a)
+    px, py = pose["x"], pose["y"]
+    ox, oy = odom["x"], odom["y"]
+    for p in points:
+        if not footprint_clear(static, p, 0, 64):
+            return False
+        dx, dy = p[0] - px, p[1] - py
+        op = (ox + dx * c - dy * s, oy + dx * s + dy * c)
+        if not (0 <= local.sample(*op) < 253 and footprint_clear(local, op, 0, 253)):
+            return False
+    return True
 
 
 def approach_positions(start, target, standoff):
@@ -77,34 +135,45 @@ def approach_positions(start, target, standoff):
     return sorted(points, key=lambda p: math.dist(start, p))
 
 
-def escape_plan(mask, cost, static, local, pose, odom):
-    """One straight forward/back exit, <=30 cm. Never cross a real obstacle."""
-    start = pose["x"], pose["y"]
-    if mask.sample(*start) < 0 or footprint_clear(mask,start,0,0):
-        return None
+def _escape_distance_map(mask):
+    from scipy import ndimage
+
     free = mask.cells == 0
-    clearance = ndimage.distance_transform_edt(np.pad(free,1))[1:-1,1:-1]*mask.res
-    safe_centers = clearance >= BASE_RADIUS+mask.res/math.sqrt(2)
+    clearance = ndimage.distance_transform_edt(np.pad(free, 1))[1:-1, 1:-1] * mask.res
+    safe_centers = clearance >= BASE_RADIUS + mask.res / math.sqrt(2)
     if not safe_centers.any():
         return None
-    distance = ndimage.distance_transform_edt(~safe_centers)*mask.res
+    return ndimage.distance_transform_edt(~safe_centers) * mask.res
+
+
+def escape_plan(mask, cost, static, local, pose, odom, *, _distance=None):
+    """One straight forward/back exit, <=30 cm. Never cross a real obstacle."""
+    start = pose["x"], pose["y"]
+    if mask.sample(*start) < 0 or footprint_clear(mask, start, 0, 0):
+        return None
+    distance = _escape_distance_map(mask) if _distance is None else _distance
+    if distance is None:
+        return None
+    cos_y, sin_y = math.cos(pose["yaw"]), math.sin(pose["yaw"])
+    step_res = min(.01, mask.res / 2, local.res / 2, static.res / 2)
+    dh, dw = distance.shape
     for length in np.arange(.06, .301, .02):
+        count = max(1, math.ceil(length / step_res))
         for direction in (1., -1.):
-            signed = float(direction*length)
-            vx, vy = signed*math.cos(pose["yaw"]), signed*math.sin(pose["yaw"])
-            count = max(1, math.ceil(length / min(.01, mask.res/2, local.res/2, static.res/2)))
-            points = [(start[0]+vx*k/count, start[1]+vy*k/count) for k in range(count+1)]
+            signed = float(direction * length)
+            vx, vy = signed * cos_y, signed * sin_y
+            points = [(start[0] + vx * k / count, start[1] + vy * k / count) for k in range(count + 1)]
             end = points[-1]
             if any(mask.sample(*p) < 0 for p in points):
                 continue
             if not (footprint_clear(mask, end, 0, 0) and 0 <= cost.sample(*end) < 99):
                 continue
             indices = [mask.indices(*p) for p in points]
-            if any(not (0 <= i < distance.shape[0] and 0 <= j < distance.shape[1]) for i,j in indices):
+            if any(not (0 <= i < dh and 0 <= j < dw) for i, j in indices):
                 continue
-            depths = [distance[i,j] for i,j in indices]
+            depths = [distance[i, j] for i, j in indices]
             # Never move deeper into the mask or re-enter it after leaving.
-            if any(b > a+1e-8 for a,b in zip(depths, depths[1:])):
+            if any(b > a + 1e-8 for a, b in zip(depths, depths[1:])):
                 continue
             if physical_clear(static, local, points, pose, odom):
                 return signed, end
@@ -116,11 +185,16 @@ def escape_turn(mask, cost, static, local, pose, odom):
     pt = pose["x"], pose["y"]
     if mask.sample(*pt) < 0 or not physical_clear(static, local, [pt], pose, odom):
         return None
+    if footprint_clear(mask, pt, 0, 0):
+        return None
+    distance = _escape_distance_map(mask)
+    if distance is None:
+        return None
     for degrees in (30, -30, 60, -60, 90):
         delta = math.radians(degrees)
         turned = dict(pose, yaw=pose["yaw"] + delta)
         wheels = dict(odom, yaw=odom["yaw"] + delta)
-        if escape_plan(mask, cost, static, local, turned, wheels) is not None:
+        if escape_plan(mask, cost, static, local, turned, wheels, _distance=distance) is not None:
             return delta
     return None
 

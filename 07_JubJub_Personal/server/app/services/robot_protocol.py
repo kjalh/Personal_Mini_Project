@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.agent.daily_report import ERROR_LABELS, MATERIAL_LABELS, detail_label, reason_label
 from app.core.config import get_settings
@@ -37,7 +37,7 @@ def utc(value):
 
 
 def robot_record(db, robot_id, *, lock=False):
-    statement = select(Robot).where(Robot.id == robot_id)
+    statement = select(Robot).options(joinedload(Robot.state)).where(Robot.id == robot_id)
     if lock:
         statement = statement.with_for_update(of=Robot).execution_options(populate_existing=True)
     robot = db.scalar(statement)
@@ -145,14 +145,16 @@ def _status(db, robot, message, payload, received):
             "분리수거장으로 돌아가고 있어요",
             received,
         )
-    robot.slam_x, robot.slam_y = payload.position.x, payload.position.y
-    robot.state.slam_yaw = payload.position.yaw
+    position = payload.position
+    robot.slam_x = position.x if position else None
+    robot.slam_y = position.y if position else None
+    robot.state.slam_yaw = position.yaw if position else None
     low = get_settings().robot_low_battery_voltage
     was_low = robot.battery_voltage is not None and robot.battery_voltage < low
     robot.battery_voltage = payload.battery_voltage
     robot.last_seen_at, robot.state.updated_at = received, received
     try:
-        robot.lat, robot.lng = _coordinates(db, robot, payload.position)
+        robot.lat, robot.lng = _coordinates(db, robot, position) if position else (None, None)
     except AppError as exc:
         if exc.code != "robot_anchors_required":
             raise
@@ -174,7 +176,7 @@ def _status(db, robot, message, payload, received):
             robot.lat,
             robot.lng,
         )
-    if payload.patrol_id is not None and payload.state in ("working", "returning"):
+    if position and payload.patrol_id is not None and payload.state in ("working", "returning"):
         patrol_path.add_point(payload.patrol_id, received, robot.slam_x, robot.slam_y, robot.lat, robot.lng)
 
 
@@ -332,12 +334,14 @@ def _event(db, robot, message, payload, received):
     robot.last_seen_at = received
 
 
-def process_message(db: Session, robot_id: int, message: RobotMessage):
+def process_message(db: Session, robot_id: int, message: RobotMessage, *, token: str | None = None):
     received = datetime.now(UTC)
     if message.occurred_at > received + timedelta(seconds=30):
         raise AppError(422, "로봇 시계를 확인해 주세요", code="robot_event_time_invalid")
     try:
         robot = robot_record(db, robot_id, lock=True)
+        if token is not None and not token_matches(robot, token):
+            raise AppError(401, "로봇 인증 정보를 확인해 주세요", code="robot_unauthorized")
         if message.type == "recovery_heartbeat":
             message.payload()
             robot.last_seen_at = received

@@ -2,7 +2,6 @@
 import math
 
 import numpy as np
-from scipy import ndimage
 
 # Local costmap footprint and patrol goal checker tolerance, in metres.
 BASE_RADIUS = 0.16
@@ -23,10 +22,26 @@ class Grid:
 
     def indices(self, x, y):
         dx, dy = x - self.x, y - self.y
+        if isinstance(x, (int, float, np.number)) and isinstance(y, (int, float, np.number)):
+            fx, fy = float(dx), float(dy)
+            if math.isfinite(fx) and math.isfinite(fy):
+                return (math.floor((-self.s * fx + self.c * fy) / self.res),
+                        math.floor((self.c * fx + self.s * fy) / self.res))
+            return (-1, -1)
         return (np.floor((-self.s*dx + self.c*dy) / self.res).astype(int),
                 np.floor((self.c*dx + self.s*dy) / self.res).astype(int))
 
     def sample(self, x, y):
+        if isinstance(x, (int, float, np.number)) and isinstance(y, (int, float, np.number)):
+            dx, dy = float(x) - self.x, float(y) - self.y
+            if not (math.isfinite(dx) and math.isfinite(dy)):
+                return -1
+            i = math.floor((-self.s * dx + self.c * dy) / self.res)
+            j = math.floor((self.c * dx + self.s * dy) / self.res)
+            h, w = self.cells.shape
+            if 0 <= i < h and 0 <= j < w:
+                return int(self.cells[i, j])
+            return -1
         i, j = self.indices(x, y)
         h, w = self.cells.shape
         valid = (0 <= i) & (i < h) & (0 <= j) & (j < w)
@@ -50,6 +65,7 @@ def patrol_goal(mask_msg, cost_msg, start, goal):
     """Keep ordinary goals; project forbidden goals onto the connected known floor."""
     if mask_msg is None:
         return None
+    from scipy import ndimage
     mask = Grid(mask_msg)
     value = mask.sample(*goal)
     if value == 0:

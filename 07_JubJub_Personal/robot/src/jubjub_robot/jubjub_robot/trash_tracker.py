@@ -49,6 +49,9 @@ class TrashTracker(Node):
         # Parameters
         self.declare_parameter("match_distance_m", 0.35)
         self.declare_parameter("track_ttl_sec", 5.0)
+        self._match_distance_m = float(self.get_parameter("match_distance_m").value)
+        self._track_ttl_sec = float(self.get_parameter("track_ttl_sec").value)
+        self.add_on_set_parameters_callback(self._on_parameters_set)
 
         # Tracking state
         self.next_track_id = 1
@@ -86,6 +89,16 @@ class TrashTracker(Node):
         self.create_timer(.02, self.retry_pending)
 
         self.get_logger().info("TrashTracker started")
+
+    def _on_parameters_set(self, params):
+        from rcl_interfaces.msg import SetParametersResult
+
+        for param in params:
+            if param.name == "match_distance_m":
+                self._match_distance_m = float(param.value)
+            elif param.name == "track_ttl_sec":
+                self._track_ttl_sec = float(param.value)
+        return SetParametersResult(successful=True)
 
     # ----------------------------------------
     # Main callback
@@ -220,7 +233,9 @@ class TrashTracker(Node):
 
     def remove_expired_tracks(self, now: float) -> None:
 
-        ttl = self.get_parameter("track_ttl_sec").value
+        ttl = getattr(self, "_track_ttl_sec", None)
+        if ttl is None:
+            ttl = self.get_parameter("track_ttl_sec").value
 
         expired_ids = [
             track_id
@@ -237,32 +252,36 @@ class TrashTracker(Node):
 
     def match_tracks(self, observations: list[tuple[TrashDetection, Point]]) -> dict[int, int]:
 
-        threshold = self.get_parameter(
-            "match_distance_m"
-        ).value
+        threshold = getattr(self, "_match_distance_m", None)
+        if threshold is None:
+            threshold = self.get_parameter("match_distance_m").value
+        threshold_sq = threshold * threshold
 
         candidates: list[tuple[float, int, int]] = []
 
         for index, (detection, point) in enumerate(
             observations
         ):
+            px, py, pz = point.x, point.y, point.z
+            cls_id = detection.class_id
 
             for track_id, state in self.tracks.items():
 
                 track = state.message
 
-                if track.class_id != detection.class_id:
+                if track.class_id != cls_id:
                     continue
 
-                distance = self.distance(
-                    point,
-                    track.position,
-                )
+                tp = track.position
+                dx = px - tp.x
+                dy = py - tp.y
+                dz = pz - tp.z
+                dist_sq = dx * dx + dy * dy + dz * dz
 
-                if distance <= threshold:
+                if dist_sq <= threshold_sq:
 
                     candidates.append(
-                        (distance, index, track_id)
+                        (dist_sq, index, track_id)
                     )
 
         candidates.sort()

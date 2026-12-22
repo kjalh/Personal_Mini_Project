@@ -92,7 +92,11 @@ export async function login(body: LoginRequest, signal?: AbortSignal): Promise<L
         },
         300,
       )
-    : await request<LoginResponse>('/auth/login', { method: 'POST', body: JSON.stringify(body), signal });
+    : await request<LoginResponse>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ ...body, mobile: true }),
+        signal,
+      });
   if (signal?.aborted) throw new Error('로그인이 취소되었어요');
   if (res.role === 'super_admin') {
     setAuthToken(null);

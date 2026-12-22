@@ -16,16 +16,24 @@ from app.services.robot_coordinates import to_geo, to_slam
 
 R = 6371000
 parser = argparse.ArgumentParser()
+parser.add_argument('--catalog-id', type=int, default=1353)
 parser.add_argument('--apply', action='store_true')
 args = parser.parse_args()
 with SessionLocal() as db:
-    park = db.scalar(select(Park).where(Park.catalog_id == 2324, Park.status == 'approved').with_for_update(of=Park))
+    park = db.scalar(select(Park).where(Park.catalog_id == args.catalog_id, Park.status == 'approved').with_for_update(of=Park))
     if park is None: raise RuntimeError('Approved classroom park not found')
     if db.scalar(select(RobotTask.id).where(RobotTask.park_id == park.id, RobotTask.ended_at.is_(None))):
         raise RuntimeError('Stop: an active robot task exists')
     old = park.anchor_points
-    if len(old) < 2: raise RuntimeError('Existing anchors required to preserve saved SLAM positions')
-    lat0, lng0 = to_geo(old, 0, 0)
+    if park.catalog.source_key == 'indoor:room_04' and not old:
+        # The personal catalog uses a virtual origin, not the academy's GPS location.
+        if any(db.scalar(select(model.id).where(model.park_id == park.id).limit(1))
+               for model in (PatrolPoint, RecyclingStation, Robot)):
+            raise RuntimeError('Initialize classroom anchors before adding points, stations or robots')
+        lat0, lng0 = 37.5, 127.0
+    else:
+        if len(old) < 2: raise RuntimeError('Existing anchors required to preserve saved SLAM positions')
+        lat0, lng0 = to_geo(old, 0, 0)
     anchors = [
       dict(name='room_04 origin',lat=lat0,lng=lng0,slam_x=0,slam_y=0),
       dict(name='room_04 east 10m',lat=lat0,lng=lng0+math.degrees(10/(R*math.cos(math.radians(lat0)))),slam_x=10,slam_y=0),

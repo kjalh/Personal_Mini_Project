@@ -1,0 +1,63 @@
+{
+  "catalog": {
+    "id": 1353,
+    "source_key": "indoor:room_04",
+    "dataset": "personal-indoor",
+    "name": "1353번 강의실",
+    "address": "실내 강의실",
+    "center_lat": 37.5,
+    "center_lng": 127.0,
+    "bounds": {
+      "northEast": {
+        "latitude": 37.5,
+        "longitude": 127.0
+      },
+      "southWest": {
+        "latitude": 37.5,
+        "longitude": 127.0
+      }
+    },
+    "area": {
+      "holes": [],
+      "outer": [
+        {
+          "latitude": 37.5,
+          "longitude": 127.0
+        },
+        {
+          "latitude": 37.5,
+          "longitude": 127.0
+        },
+        {
+          "latitude": 37.5,
+          "longitude": 127.0
+        },
+        {
+          "latitude": 37.5,
+          "longitude": 127.0
+        }
+      ]
+    },
+    "source_url": "",
+    "source_license": "personal",
+    "is_active": true,
+    "imported_at": "2026-12-22 06:14:05.127723+00:00"
+  },
+  "park": {
+    "id": 1,
+    "user_id": 1,
+    "catalog_id": 1353,
+    "status": "approved",
+    "reviewed_by": 1,
+    "reviewed_at": "2026-12-22 06:15:35.609569+00:00",
+    "reject_reason": null,
+    "route_setup_done": false,
+    "anchor_points": [],
+    "created_at": "2026-12-22 06:15:35.619746+00:00"
+  },
+  "points": [],
+  "stations": [],
+  "states": [],
+  "detections": [],
+  "errors": []
+}

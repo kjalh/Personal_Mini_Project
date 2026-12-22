@@ -30,7 +30,18 @@ from hurwan_robot_interfaces.msg import (
 from hurwan_robot_interfaces.srv import RefineDepth
 from ultralytics import YOLO
 from .depth_calibration import calibrate_depth
+from .bin_sorter import box_marker_centers
+from .collection_geometry import MARKER_BOX_CLASS, MARKER_BOX_CLASS_ID
 from .grasp_surface import choose_grasp
+
+_ONNX_SCALE = np.array(
+    [1.0 / (255.0 * 0.229), 1.0 / (255.0 * 0.224), 1.0 / (255.0 * 0.225)],
+    dtype=np.float32,
+)
+_ONNX_BIAS = np.array(
+    [-0.485 / 0.229, -0.456 / 0.224, -0.406 / 0.225],
+    dtype=np.float32,
+)
 
 
 class TrashDetector(Node):
@@ -56,6 +67,14 @@ class TrashDetector(Node):
         self.declare_parameter(
             "info_topic", "/depth_cam/rgb/camera_info"
         )
+
+        self._confidence = float(self.get_parameter("confidence").value)
+        self._max_hz = float(self.get_parameter("max_hz").value)
+        self._depth_unit_m = float(self.get_parameter("depth_unit_m").value)
+        self._min_depth_ratio = float(self.get_parameter("min_depth_ratio").value)
+        self._depth_model_path = str(self.get_parameter("depth_model_path").value)
+        self._cam_proj_cache = None
+        self.add_on_set_parameters_callback(self._on_parameters_set)
 
         model_path = self.get_parameter("model_path").value
 
@@ -122,6 +141,22 @@ class TrashDetector(Node):
 
         self.get_logger().info("TrashDetector started")
 
+    def _on_parameters_set(self, params):
+        from rcl_interfaces.msg import SetParametersResult
+
+        for param in params:
+            if param.name == "confidence":
+                self._confidence = float(param.value)
+            elif param.name == "max_hz":
+                self._max_hz = float(param.value)
+            elif param.name == "depth_unit_m":
+                self._depth_unit_m = float(param.value)
+            elif param.name == "min_depth_ratio":
+                self._min_depth_ratio = float(param.value)
+            elif param.name == "depth_model_path":
+                self._depth_model_path = str(param.value)
+        return SetParametersResult(successful=True)
+
     # ----------------------------------------
     # Main callback
     # ----------------------------------------
@@ -130,7 +165,9 @@ class TrashDetector(Node):
 
         # 1. Inference rate limit
         now = time.monotonic()
-        max_hz = self.get_parameter("max_hz").value
+        max_hz = getattr(self, "_max_hz", None)
+        if max_hz is None:
+            max_hz = self.get_parameter("max_hz").value
 
         if not math.isfinite(max_hz) or max_hz <= 0:
             return
@@ -166,9 +203,12 @@ class TrashDetector(Node):
             depth = None
 
         # 3. YOLO inference
+        confidence_thr = getattr(self, "_confidence", None)
+        if confidence_thr is None:
+            confidence_thr = self.get_parameter("confidence").value
         result = self.model.predict(
             source=rgb,
-            conf=self.get_parameter("confidence").value,
+            conf=confidence_thr,
             # Keep only the strongest label for nearly identical boxes across materials.
             agnostic_nms=True,
             verbose=False,
@@ -180,21 +220,29 @@ class TrashDetector(Node):
         if depth is not None:
             self.frame_cache.append((rgb_msg.header, rgb, depth, depth_msg.encoding, info_msg))
 
-        # 5. Process each detection
-        if result.boxes is not None:
-            for box in result.boxes.cpu():
+        # 5. Process each detection (batch GPU->CPU transfer once per frame)
+        if result.boxes is not None and len(result.boxes):
+            boxes_cpu = result.boxes.cpu()
+            cls_arr = boxes_cpu.cls.numpy()
+            conf_arr = boxes_cpu.conf.numpy()
+            xyxy_arr = boxes_cpu.xyxy.numpy()
+            names = result.names
+            # The drop box itself looks like trash. A box that shows its marker is relabelled,
+            # so the robot can remember where it stands instead of picking it up.
+            markers = box_marker_centers(rgb)
+            for idx in range(len(cls_arr)):
+                class_id = int(cls_arr[idx])
+                confidence = float(conf_arr[idx])
+                x1, y1, x2, y2 = xyxy_arr[idx]
+                bbox = [int(x1), int(y1), int(x2), int(y2)]
 
-                class_id = int(box.cls.item())
-                confidence = float(box.conf.item())
-
-                bbox = [
-                    int(v)
-                    for v in box.xyxy[0].tolist()
-                ]
+                class_name = names[class_id]
+                if any(x1 <= u <= x2 and y1 <= v <= y2 for u, v in markers):
+                    class_id, class_name = MARKER_BOX_CLASS_ID, MARKER_BOX_CLASS
 
                 detection = self.make_detection(
                     class_id=class_id,
-                    class_name=result.names[class_id],
+                    class_name=class_name,
                     confidence=confidence,
                     bbox=bbox,
                     depth=depth,
@@ -260,7 +308,12 @@ class TrashDetector(Node):
         if bgr.shape[1] * 9 != bgr.shape[0] * 16 or encoding not in ("16UC1", "32FC1"):
             response.reason = "frame_incompatible"
             return response
-        unit = self.get_parameter("depth_unit_m").value if encoding == "16UC1" else 1.0
+        if encoding == "16UC1":
+            unit = getattr(self, "_depth_unit_m", None)
+            if unit is None:
+                unit = self.get_parameter("depth_unit_m").value
+        else:
+            unit = 1.0
         if not math.isfinite(unit) or unit <= 0:
             response.reason = "depth_unit_invalid"
             return response
@@ -301,12 +354,14 @@ class TrashDetector(Node):
                 options.intra_op_num_threads = 2
                 options.inter_op_num_threads = 1
                 options.enable_cpu_mem_arena = False
+                depth_model_path = getattr(self, "_depth_model_path", None)
+                if depth_model_path is None:
+                    depth_model_path = self.get_parameter("depth_model_path").value
                 self.depth_model = self._refinement_stage("onnx_init", lambda: ort.InferenceSession(
-                    str(Path(self.get_parameter("depth_model_path").value).expanduser()),
+                    str(Path(depth_model_path).expanduser()),
                     options, providers=["CPUExecutionProvider"]))
             rgb = cv2.cvtColor(cv2.resize(bgr, (448, 252), interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2RGB)
-            image = rgb.astype(np.float32) / 255.0
-            image = (image - np.array([.485, .456, .406], np.float32)) / np.array([.229, .224, .225], np.float32)
+            image = rgb.astype(np.float32) * _ONNX_SCALE + _ONNX_BIAS
             prediction = self._refinement_stage("onnx_run", lambda: self.depth_model.run(
                 ["depth"], {"image": np.ascontiguousarray(image.transpose(2, 0, 1)[None])}))[0]
             if prediction.shape != (1, 252, 448):
@@ -458,38 +513,34 @@ class TrashDetector(Node):
         if region.size == 0:
             return None, 0.0
 
-        # Convert depth values to meters
+        # Filter invalid depth values before widening to float64 / multiplying by unit
         if encoding == "16UC1":
-            unit = self.get_parameter("depth_unit_m").value
+            unit = getattr(self, "_depth_unit_m", None)
+            if unit is None:
+                unit = self.get_parameter("depth_unit_m").value
+            if not math.isfinite(unit) or unit <= 0:
+                return None, 0.0
+            valid = region[region > 0]
+            ratio = float(valid.size / region.size)
+            min_ratio = getattr(self, "_min_depth_ratio", None)
+            if min_ratio is None:
+                min_ratio = self.get_parameter("min_depth_ratio").value
+            if valid.size == 0 or ratio < min_ratio:
+                return None, ratio
+            return float(np.median(valid)) * unit, ratio
 
         elif encoding == "32FC1":
-            unit = 1.0
+            valid = region[np.isfinite(region) & (region > 0)]
+            ratio = float(valid.size / region.size)
+            min_ratio = getattr(self, "_min_depth_ratio", None)
+            if min_ratio is None:
+                min_ratio = self.get_parameter("min_depth_ratio").value
+            if valid.size == 0 or ratio < min_ratio:
+                return None, ratio
+            return float(np.median(valid)), ratio
 
         else:
             return None, 0.0
-
-        if not math.isfinite(unit) or unit <= 0:
-            return None, 0.0
-
-        values = region.astype(np.float64) * unit
-
-        # Remove invalid depth values
-        valid = values[
-            np.isfinite(values) & (values > 0)
-        ]
-
-        ratio = float(valid.size / region.size)
-
-        min_ratio = self.get_parameter(
-            "min_depth_ratio"
-        ).value
-
-        if valid.size == 0 or ratio < min_ratio:
-            return None, ratio
-
-        depth_m = float(np.median(valid))
-
-        return depth_m, ratio
 
     # ----------------------------------------
     # Camera projection
@@ -497,53 +548,42 @@ class TrashDetector(Node):
 
     def project_to_camera(self, u: float, v: float, z: float, info_msg: CameraInfo) -> Point | None:
 
-        k = np.array(
-            info_msg.k,
-            dtype=np.float64,
-        ).reshape(3, 3)
+        cam_key = (tuple(info_msg.k), tuple(info_msg.d), info_msg.distortion_model)
+        cache = getattr(self, "_cam_proj_cache", None)
+        if cache is None or cache[0] != cam_key:
+            k = np.array(info_msg.k, dtype=np.float64).reshape(3, 3)
+            fx = float(k[0, 0])
+            fy = float(k[1, 1])
+            d = np.array(info_msg.d, dtype=np.float64)
+            if not np.isfinite(k).all() or fx <= 0 or fy <= 0 or not np.isfinite(d).all():
+                parsed = None
+            elif d.size == 0 or np.all(d == 0):
+                parsed = (False, k, d, fx, fy, float(k[0, 2]), float(k[1, 2]))
+            elif (
+                info_msg.distortion_model
+                in ("plumb_bob", "rational_polynomial")
+                and d.size in (4, 5, 8, 12, 14)
+            ):
+                parsed = (True, k, d, fx, fy, float(k[0, 2]), float(k[1, 2]))
+            else:
+                parsed = None
+            self._cam_proj_cache = (cam_key, parsed)
+        else:
+            parsed = cache[1]
 
-        fx = k[0, 0]
-        fy = k[1, 1]
-
-        if not np.isfinite(k).all():
+        if parsed is None:
             return None
 
-        if fx <= 0 or fy <= 0:
-            return None
-
-        d = np.array(
-            info_msg.d,
-            dtype=np.float64,
-        )
-
-        if not np.isfinite(d).all():
-            return None
+        use_undistort, k, d, fx, fy, cx, cy = parsed
 
         # Convert pixel coordinates to normalized coordinates
-        if d.size == 0 or np.all(d == 0):
-
-            x_norm = (u - k[0, 2]) / fx
-            y_norm = (v - k[1, 2]) / fy
-
-        elif (
-            info_msg.distortion_model
-            in ("plumb_bob", "rational_polynomial")
-            and d.size in (4, 5, 8, 12, 14)
-        ):
-
-            pixel = np.array(
-                [[[u, v]]],
-                dtype=np.float64,
-            )
-
-            normalized = cv2.undistortPoints(
-                pixel, k, d
-            )
-
-            x_norm, y_norm = normalized[0, 0]
-
+        if not use_undistort:
+            x_norm = (u - cx) / fx
+            y_norm = (v - cy) / fy
         else:
-            return None
+            pixel = np.array([[[u, v]]], dtype=np.float64)
+            normalized = cv2.undistortPoints(pixel, k, d)
+            x_norm, y_norm = normalized[0, 0]
 
         x = float(x_norm * z)
         y = float(y_norm * z)

@@ -1,4 +1,20 @@
 """Retained camera arm presets; travel orientation and downward observation view."""
+import math
+import os
+
+
+def _box_size(name: str, default: float) -> float:
+    value = float(os.environ.get(name, default))
+    if not .05 <= value <= .60:
+        raise ValueError(f"{name} must be 0.05-0.60 m, got {value}")
+    return value
+
+
+# Drop box in direct-drop mode, seen from the marker face. The box is below the lidar plane and the
+# camera cannot measure its hidden sides, so the size is configured (robot.env), not detected.
+FRONT_BOX_WIDTH_M = _box_size("JUBJUB_BOX_WIDTH_M", .25)
+FRONT_BOX_DEPTH_M = _box_size("JUBJUB_BOX_DEPTH_M", .14)
+FRONT_BOX_HEIGHT_M = _box_size("JUBJUB_BOX_HEIGHT_M", .11)
 # Same upper bounds before planning and after the final coordinate transform.
 PICK_DISTANCE_M = 0.30
 # Feedback limit, not the commanded close position (665). A pulse alone
@@ -6,6 +22,11 @@ PICK_DISTANCE_M = 0.30
 GRIPPER_HELD_MAX_PULSE = 660  # Basket extraction
 PICK_HELD_MAX_PULSE = 664  # Floor pickup and transfer to basket
 MAX_FK_OFFSET_M = 0.06
+# Detector label for a drop box that carries an ArUco marker. Never a pickup target.
+MARKER_BOX_CLASS = "marker_box"
+MARKER_BOX_CLASS_ID = 99
+# Farthest box corner from the marker, plus 6 cm: its sides and contents are not targets either.
+MARKER_BOX_RADIUS_M = math.hypot(FRONT_BOX_WIDTH_M / 2, FRONT_BOX_DEPTH_M) + .06
 
 # Higher, wider patrol view: ~6.3 cm higher tip and ~10 deg shallower pitch than 47 deg scan view.
 # FK: x=0.1402, z_tip=0.3004, z_wrist=0.3723, pitch=37.92 deg.

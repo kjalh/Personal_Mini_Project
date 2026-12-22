@@ -78,6 +78,20 @@ class TestEventRetry(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(params[layer]["observation_sources"], "scan")
             self.assertEqual(params.get("filters", []), ["keepout_filter"] if name == "global_costmap" else [])
 
+    async def test_battery_is_sent_without_map_pose_but_not_when_stale(self):
+        from jubjub_robot.main import status_loop
+
+        adapter = Mock(ready=True, send_status=AsyncMock())
+        inputs = Mock(position=None, battery_voltage=11.4, latest_plan=None)
+        inputs.ready.return_value = False
+        inputs.battery_ready.side_effect = [True, False]
+        sleeps = AsyncMock(side_effect=[None, asyncio.CancelledError])
+        with patch("jubjub_robot.main.asyncio.sleep", sleeps), self.assertRaises(asyncio.CancelledError):
+            await status_loop(adapter, JubjubManager(adapter), inputs)
+        adapter.send_status.assert_awaited_once()
+        data = adapter.send_status.await_args.args[0]
+        self.assertEqual((data["position"], data["battery_voltage"]), (None, 11.4))
+
     async def test_matching_live_plan_is_resent_on_change_or_reconnect(self):
         from jubjub_robot.main import status_loop
 

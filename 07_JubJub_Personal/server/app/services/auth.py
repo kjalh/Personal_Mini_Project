@@ -10,12 +10,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.errors import AppError
 from app.core.security import (
     DUMMY_HASH,
     create_access_token,
-    decode_user_id,
+    decode_session,
     hash_password,
     signing_key,
     unauthorized,
@@ -83,11 +84,27 @@ def _authenticate(db: Session, body: LoginRequest) -> User:
     return user
 
 
+def personal_admin(user: User) -> bool:
+    login = get_settings().personal_admin_login
+    return bool(login) and user.role == "super_admin" and user.login_id == login
+
+
+def _mobile_user(user: User) -> User:
+    if user.role == "manager":
+        return user
+    if not personal_admin(user):
+        raise AppError(403, "총관리자는 웹페이지에서 로그인해 주세요", code="web_login_required")
+    # Never mutate the persistent account's role in the SQLAlchemy session.
+    return User(id=user.id, login_id=user.login_id, name=user.name, email=user.email, phone=user.phone, role="manager")
+
+
 def login_user(db: Session, body: LoginRequest) -> LoginResponse:
     user = _authenticate(db, body)
+    if body.mobile:
+        user = _mobile_user(user)
     profile = profile_for_user(db, user)
     require_approved_registration(user, profile)
-    token, expires_in = create_access_token(user.id)
+    token, expires_in = create_access_token(user.id, mobile=body.mobile)
     return LoginResponse(
         access_token=token,
         expires_in=expires_in,
@@ -255,9 +272,11 @@ def get_current_user(
 ) -> User:
     if credentials is None:
         raise unauthorized()
-    user_id = decode_user_id(credentials.credentials)
+    user_id, mobile = decode_session(credentials.credentials)
     user = db.get(User, user_id)
     if user is None:
         raise unauthorized()
+    if mobile:
+        user = _mobile_user(user)
     require_approved_registration(user, profile_for_user(db, user))
     return user

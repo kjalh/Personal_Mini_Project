@@ -12,9 +12,15 @@ def calibrate_depth(measured, prediction):
     x, y = x[valid].astype(float), y[valid].astype(float)
     if len(x) < 64 or np.ptp(np.percentile(x, [10, 90])) < .01 or np.ptp(np.percentile(y, [10, 90])) < .02:
         raise ValueError("깊이가 다양한 센서 기준점이 부족합니다.")
-    scale, offset = least_squares(lambda ab: ab[0] * x + ab[1] - y,
-                                  [np.median(y / x), 0.], bounds=([0., -np.inf], np.inf),
-                                  loss="huber", f_scale=.01).x
+    jac_matrix = np.column_stack((x, np.ones(len(x), dtype=np.float64)))
+    scale, offset = least_squares(
+        lambda ab: ab[0] * x + ab[1] - y,
+        [float(np.median(y / x)), 0.0],
+        jac=lambda _ab: jac_matrix,
+        bounds=([0.0, -np.inf], np.inf),
+        loss="huber",
+        f_scale=0.01,
+    ).x
     error = float(np.median(np.abs(scale * x + offset - y)))
     if not np.isfinite(error) or error > .05 or scale <= 0:
         raise ValueError("센서와 모델의 깊이 차이가 커서 보정할 수 없습니다.")

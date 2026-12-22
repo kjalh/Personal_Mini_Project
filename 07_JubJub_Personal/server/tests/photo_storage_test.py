@@ -1,7 +1,10 @@
 """실제 네트워크 없이 R2 SDK 요청과 비밀 값 보호를 확인해요."""
 
+from types import SimpleNamespace
+
 import pytest
 from botocore.stub import Stubber
+from pydantic import SecretStr
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -66,4 +69,35 @@ def test_empty_config_fails_without_network(monkeypatch):
     )
     with pytest.raises(AppError) as error:
         photo_storage.R2PhotoStorage()
+    assert error.value.code == "photo_storage_not_configured"
+
+
+def _local_settings(tmp_path, **r2):
+    values = dict(r2_account_id="", r2_endpoint="", r2_bucket_name="", r2_access_key_id="", r2_secret_access_key="")
+    values.update(r2)
+    for name in ("r2_access_key_id", "r2_secret_access_key"):
+        values[name] = SecretStr(values[name])
+    return SimpleNamespace(photo_dir=tmp_path / "photos", **values)
+
+
+def test_uses_local_folder_when_r2_is_blank(monkeypatch, tmp_path):
+    monkeypatch.setattr(photo_storage, "get_settings", lambda: _local_settings(tmp_path))
+    store = photo_storage.get_photo_storage.__wrapped__()
+    store.put("detections/a.jpg", b"photo", "image/jpeg")
+    assert (tmp_path / "photos/detections/a.jpg").read_bytes() == b"photo"
+    assert store.read_url("detections/a.jpg") == "data:image/jpeg;base64,cGhvdG8="
+    store.delete("detections/a.jpg")
+    with pytest.raises(AppError) as error:
+        store.read_url("detections/a.jpg")
+    assert error.value.code == "photo_not_found"
+    with pytest.raises(AppError) as error:
+        store.put("../outside.jpg", b"x", "image/jpeg")
+    assert error.value.code == "photo_invalid"
+    assert not (tmp_path / "outside.jpg").exists()
+
+
+def test_partial_r2_settings_still_fail(monkeypatch, tmp_path):
+    monkeypatch.setattr(photo_storage, "get_settings", lambda: _local_settings(tmp_path, r2_bucket_name="photos"))
+    with pytest.raises(AppError) as error:
+        photo_storage.get_photo_storage.__wrapped__()
     assert error.value.code == "photo_storage_not_configured"

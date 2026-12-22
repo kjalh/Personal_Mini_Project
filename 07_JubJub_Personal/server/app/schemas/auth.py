@@ -14,6 +14,7 @@ class AuthSchema(BaseModel):
 
 
 class LoginRequest(AuthSchema):
+    mobile: bool = False
     login_id: str = Field(min_length=1, max_length=128)
     password: SecretStr = Field(min_length=1, max_length=128)
 

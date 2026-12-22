@@ -30,7 +30,8 @@ class Pose(Position):
 class Status(Input):
     state: Literal["idle", "working", "returning", "paused", "error", "emptying"]
     patrol_id: Identifier | None = None
-    position: Pose
+    # 지도에서 위치를 못 잡았으면 null이에요. 배터리와 상태는 그대로 받아요.
+    position: Pose | None
     battery_voltage: Annotated[float, Field(gt=0, le=100, allow_inf_nan=False)]
 
     @model_validator(mode="after")

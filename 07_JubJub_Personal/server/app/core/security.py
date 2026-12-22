@@ -33,11 +33,11 @@ def signing_key() -> str:
     return key
 
 
-def create_access_token(user_id: int) -> tuple[str, int]:
+def create_access_token(user_id: int, *, mobile: bool = False) -> tuple[str, int]:
     now = datetime.now(UTC)
     expires_in = get_settings().jwt_access_token_minutes * 60
     token = jwt.encode(
-        {"sub": str(user_id), "iat": now, "exp": now + timedelta(seconds=expires_in)},
+        {"sub": str(user_id), "iat": now, "exp": now + timedelta(seconds=expires_in), "mobile": mobile},
         signing_key(),
         algorithm="HS256",
     )
@@ -53,7 +53,7 @@ def unauthorized() -> AppError:
     )
 
 
-def decode_user_id(token: str) -> int:
+def decode_session(token: str) -> tuple[int, bool]:
     key = signing_key()
     try:
         claims = jwt.decode(token, key, algorithms=["HS256"], options={"require": ["sub", "iat", "exp"]})
@@ -64,6 +64,10 @@ def decode_user_id(token: str) -> int:
             raise ValueError("잘못된 사용자 번호예요")
         if type(claims["exp"]) is not int or type(claims["iat"]) is not int:
             raise ValueError("잘못된 토큰 시각이에요")
-        return int(subject)
+        return int(subject), claims.get("mobile") is True
     except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError) as exc:
         raise unauthorized() from exc
+
+
+def decode_user_id(token: str) -> int:
+    return decode_session(token)[0]

@@ -3,6 +3,11 @@ import math
 
 import numpy as np
 
+try:
+    from scipy.ndimage import label as _ndimage_label
+except ImportError:
+    _ndimage_label = None
+
 STEP = 1.5          # 팀 주행은 3m 미만 직선에서 끝점만 전송
 TURN_FIRST = 120    # 120도 넘게 틀어져 있으면 제자리 회전 먼저
 WALL = 0.5          # 복도 찾기: 벽에서 안쪽으로 뺄 여유 (m)
@@ -29,8 +34,8 @@ def find_corridor(msg, sx, sy):   # 지도에서 가운데 통로와 양쪽 책�
         if not math.isfinite(res) or res <= 0:
             return None
         ox, oy = msg.info.origin.position.x, msg.info.origin.position.y
-        # np.array(...).reshape(세로, 가로): 1줄짜리 지도 데이터를 2차원 격자 표로 변환
-        occ = np.array(msg.data).reshape(msg.info.height, msg.info.width) > 50
+        # np.asarray(...).reshape(세로, 가로): 1줄짜리 지도 데이터를 2차원 격자 표로 변환
+        occ = np.asarray(msg.data).reshape(msg.info.height, msg.info.width) > 50
 
         wall = occ.copy()
         for _ in range(THICK):
@@ -38,19 +43,25 @@ def find_corridor(msg, sx, sy):   # 지도에서 가운데 통로와 양쪽 책�
             wall[:, 1:] |= wall[:, :-1].copy(); wall[:, :-1] |= wall[:, 1:].copy()
         free = ~wall   # ~: True/False 뒤집기 (벽이 아닌 빈 칸)
 
-        room = np.zeros_like(free)   # np.zeros_like: free와 같은 크기의 빈(False) 표 생성
         row, col = math.floor((sy - oy) / res), math.floor((sx - ox) / res)
         if not (0 <= row < msg.info.height and 0 <= col < msg.info.width and free[row, col]):
             return None
-        room[row, col] = True
-        while True:
-            grow = room.copy()
-            grow[1:] |= room[:-1]; grow[:-1] |= room[1:]
-            grow[:, 1:] |= room[:, :-1]; grow[:, :-1] |= room[:, 1:]
-            grow &= free
-            if (grow == room).all():   # .all(): 모든 칸이 같아지면(더 안 번지면) 종료
-                break
-            room = grow
+        if _ndimage_label is not None:
+            labels, _ = _ndimage_label(free)
+            room = labels == labels[row, col]
+        else:
+            room = np.zeros_like(free)
+            room[row, col] = True
+            while True:
+                grow = room.copy()
+                grow[1:] |= room[:-1]
+                grow[:-1] |= room[1:]
+                grow[:, 1:] |= room[:, :-1]
+                grow[:, :-1] |= room[:, 1:]
+                grow &= free
+                if (grow == room).all():
+                    break
+                room = grow
 
         rs, cs = room.sum(axis=1), room.sum(axis=0)   # .sum(axis=1/0): 가로줄/세로줄마다 빈 칸 개수 합산
         rows, cols = np.where(rs > rs.max() / 2)[0], np.where(cs > cs.max() / 2)[0]

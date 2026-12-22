@@ -55,6 +55,21 @@ source install/setup.bash
 
 `~/.config/jubjub/robot.env`에 `ROBOT_SERVER_URL`, `ROBOT_ID`, `ROBOT_TOKEN`을 설정합니다. `JUBJUB_WS`와 `JUBJUB_MODEL_PATH`는 실제 설치 위치를 사용합니다. `JUBJUB_DETECTOR_HZ`의 스크립트 기본값은 4 Hz입니다. 이 값은 탐지 주기 설정입니다.
 
+직접 투하 모드는 같은 파일에서 켜고, 상자 크기(m)는 마커가 붙은 면을 정면으로 보고 잰 값을 넣습니다. 아래 크기는 기본값이라 같은 상자면 생략해도 됩니다.
+
+```bash
+export JUBJUB_DIRECT_DROP=1
+export JUBJUB_BOX_WIDTH_M=0.25
+export JUBJUB_BOX_DEPTH_M=0.14
+export JUBJUB_BOX_HEIGHT_M=0.11
+```
+
+PC에서 로봇으로 코드를 보낼 때는 저장소 루트의 PowerShell에서 아래를 실행합니다. 기본은 비교만 하고, `-Apply`는 백업 후 설치하며 빌드에 실패하면 이전 코드로 되돌립니다. `-Rollback`은 직전 백업으로 복구합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File robot\scripts\deploy_robot.ps1
+```
+
 ## 시험과 문제 확인
 
 실기 없이도 저장소 루트에서 아래 일부 테스트를 PowerShell로 실행할 수 있습니다. Python 의존성은 [패키지 정의](src/jubjub_robot/package.xml)를 참고하세요.

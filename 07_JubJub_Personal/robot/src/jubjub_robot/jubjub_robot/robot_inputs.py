@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from builtin_interfaces.msg import Time as TimeMsg
+from .collection_geometry import MARKER_BOX_CLASS, MARKER_BOX_RADIUS_M
 from .patrol_policy import MIN_DRIVE_VOLTAGE
 from .motion_stop import StopMonitor
 from .robot_types import DebugFrame, ImageCandidate, MapTrack, Pose, Stamp, TrackMetadata
@@ -34,6 +35,19 @@ from tf2_ros import Buffer, TransformException, TransformListener
 KST = timezone(timedelta(hours=9))
 
 
+def _cached_grid(owner, key: str, msg, builder):
+    """Reuse parsed Grid wrappers until a new ROS message arrives."""
+    cache = getattr(owner, "_grid_cache", None)
+    if cache is not None:
+        entry = cache.get(key)
+        if entry is not None and entry[0] is msg:
+            return entry[1]
+    grid = builder(msg)
+    if cache is not None:
+        cache[key] = (msg, grid)
+    return grid
+
+
 def tf_error_kst(error: Exception) -> str:
     def replace(match: re.Match[str]) -> str:
         when = datetime.fromtimestamp(int(match[1]), KST)
@@ -53,6 +67,7 @@ class RobotInputs(Node):
 
         self.manager = manager
         self.observation_after_ns = 0
+        self.marker_boxes: deque[tuple[float, float]] = deque(maxlen=8)  # map xy of seen drop boxes
         self.last_grasp_failure: str | None = None
         self._last_detection_ns = self._last_track_ns = -1
         self.stop_monitor = StopMonitor()
@@ -70,7 +85,9 @@ class RobotInputs(Node):
         self.local_raw_costmap = None
         self._pose_stamp_ns = 0
         self.battery_voltage: float | None = None
-        self.jpeg: bytes | None = None
+        self._jpeg_bytes: bytes | None = None
+        self._jpeg_raw = None
+        self._grid_cache: dict[str, tuple[object, object]] = {}
         self.latest_plan: tuple[int, list[tuple[float, float]]] | None = None
         self.trail_patrol_id: int | None = None
         self.trail: list[tuple[float, float]] = []
@@ -82,7 +99,7 @@ class RobotInputs(Node):
         self.tracks_received_at = 0.0
         self.latest_candidates: list[ImageCandidate] = []
         self.candidate_frames: deque[list[ImageCandidate]] = deque(maxlen=12)
-        self._debug_detections = deque(maxlen=32)
+        self._debug_detections = deque(maxlen=32) if debug else None
         self.refine_client = self.create_client(RefineDepth, "/jubjub/refine_depth")
         self.initial_pose_pub = self.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
 
@@ -208,7 +225,12 @@ class RobotInputs(Node):
                 and 0 <= now-self._pose_stamp_ns <= 500_000_000):
             return None
         try:
-            return Grid(self.keepout_mask), Grid(cost), Grid(self.map_grid), raw_grid(local)
+            return (
+                _cached_grid(self, "keepout_mask", self.keepout_mask, Grid),
+                _cached_grid(self, "global_costmap", cost, Grid),
+                _cached_grid(self, "map_grid", self.map_grid, Grid),
+                _cached_grid(self, "local_raw_costmap", local, raw_grid),
+            )
         except (ValueError, TypeError, OverflowError):
             return None
 
@@ -219,11 +241,13 @@ class RobotInputs(Node):
         grid = self.drop_raw_costmap
         if grid is None or not self.is_fresh(grid.header.stamp):
             return False
-        meta = grid.metadata
-        info = SimpleNamespace(width=meta.size_x, height=meta.size_y,
-                               origin=meta.origin, resolution=meta.resolution)
+        def _build_raw(msg):
+            meta = msg.metadata
+            info = SimpleNamespace(width=meta.size_x, height=meta.size_y,
+                                   origin=meta.origin, resolution=meta.resolution)
+            return Grid(SimpleNamespace(header=msg.header, info=info, data=msg.data))
         try:
-            raw = Grid(SimpleNamespace(header=grid.header, info=info, data=grid.data))
+            raw = _cached_grid(self, "drop_raw_costmap", grid, _build_raw)
             return bool(path) and all(0 <= raw.sample(x, y) < 253 for x, y in path)
         except (ValueError, TypeError, OverflowError):
             return False
@@ -248,9 +272,22 @@ class RobotInputs(Node):
                 (fx, fy) if all(math.isfinite(v) and v > 0 for v in (fx, fy)) else None
             )
 
+    @property
+    def jpeg(self) -> bytes | None:
+        if self._jpeg_bytes is None and self._jpeg_raw is not None:
+            self._jpeg_bytes = bytes(self._jpeg_raw)
+            self._jpeg_raw = None
+        return self._jpeg_bytes
+
+    @jpeg.setter
+    def jpeg(self, value: bytes | None) -> None:
+        self._jpeg_bytes = value
+        self._jpeg_raw = None
+
     def on_image(self, message: CompressedImage) -> None:
         if self.is_jpeg(message):
-            self.jpeg = bytes(message.data)
+            self._jpeg_raw = message.data
+            self._jpeg_bytes = None
             self.jpeg_received_at = time.monotonic()
             frames = getattr(self, "release_frames", None)
             if frames is not None and self.is_fresh(message.header.stamp):
@@ -271,9 +308,11 @@ class RobotInputs(Node):
     def on_detections(self, message: TrashDetectionArray) -> None:
         # Debug overlays follow the camera capture even when collection intentionally
         # ignores frames captured before its current observation window.
-        if self.is_fresh(message.header.stamp):
-            cached = getattr(self, "_debug_detections", None)
-            if cached is not None:
+        fresh = None
+        cached = getattr(self, "_debug_detections", None)
+        if cached is not None:
+            fresh = self.is_fresh(message.header.stamp)
+            if fresh:
                 cached.append((self.stamp_data(message.header.stamp), message.header.frame_id, [
                     dict(class_id=int(d.class_id), class_name=d.class_name, confidence=float(d.confidence),
                          bbox=[int(v) for v in d.bbox], has_depth=bool(d.has_depth), depth_m=float(d.depth_m))
@@ -281,7 +320,7 @@ class RobotInputs(Node):
         capture_ns = message.header.stamp.sec * 10**9 + message.header.stamp.nanosec
         if (capture_ns < self.observation_after_ns
                 or capture_ns <= getattr(self, "_last_detection_ns", -1)
-                or not self.is_fresh(message.header.stamp)):
+                or not (self.is_fresh(message.header.stamp) if fresh is None else fresh)):
             return
         # Empty frames also count as evidence during pick verification.
         self._last_detection_ns = capture_ns
@@ -292,7 +331,7 @@ class RobotInputs(Node):
              "class_name": d.class_name, "confidence": float(d.confidence),
              "depth_sample_ratio": float(d.depth_sample_ratio), "has_depth": bool(d.has_depth),
              "depth_m": float(d.depth_m)}
-            for d in message.detections
+            for d in message.detections if d.class_name != MARKER_BOX_CLASS
         ]
         self.latest_candidates = candidates
         self.candidate_frames.append(candidates)
@@ -565,10 +604,28 @@ class RobotInputs(Node):
                 "odom_y": float(track.position.y),
                 "odom_z": float(track.position.z),
             }
+            if track.class_name == MARKER_BOX_CLASS:
+                if track.observed:
+                    self.remember_marker_box(point.x, point.y)
+                continue
             tracks.append(data)
+
+        # The marker is unreadable from some views. Keep excluding the place where it was seen.
+        for data in tracks:
+            data["near_marker_box"] = any(
+                math.hypot(data["x"] - x, data["y"] - y) <= MARKER_BOX_RADIUS_M for x, y in self.marker_boxes)
 
         self.tracks_received_at = time.monotonic()
         self.manager.update_tracks(tracks)
+
+    def remember_marker_box(self, x: float, y: float) -> None:
+        near = next((box for box in self.marker_boxes
+                     if math.hypot(box[0] - x, box[1] - y) <= MARKER_BOX_RADIUS_M / 2), None)
+        if near is None:
+            self.get_logger().info(f"marker_box_seen map=({x:.2f},{y:.2f}); excluded from pickup")
+        else:
+            self.marker_boxes.remove(near)
+        self.marker_boxes.append((x, y))
 
     def clear_tracks(self) -> None:
         self.tracks_received_at = 0.0
@@ -612,7 +669,7 @@ class RobotInputs(Node):
         if not self.is_fresh(image.header.stamp):
             return None
 
-        matched = next((rows for stamp, frame, rows in reversed(getattr(self, "_debug_detections", ()))
+        matched = next((rows for stamp, frame, rows in reversed(getattr(self, "_debug_detections", None) or ())
                         if stamp == self.stamp_data(image.header.stamp) and frame == image.header.frame_id), None)
         return {
             **({"detections": matched} if matched is not None else {}),
@@ -705,25 +762,29 @@ class RobotInputs(Node):
             "yaw": yaw,
         }
         self._pose_stamp_ns = transform.header.stamp.sec*10**9 + transform.header.stamp.nanosec
-        try:
-            odom_tf = self.tf_buffer.lookup_transform("odom", "base_footprint", Time())
-            if not independent and self.is_fresh(odom_tf.header.stamp):
-                ot = odom_tf.transform.translation
-                oq = odom_tf.transform.rotation
-                oyaw = math.atan2(2 * (oq.w * oq.z + oq.x * oq.y),
-                                  1 - 2 * (oq.y * oq.y + oq.z * oq.z))
-                if all(math.isfinite(v) for v in (ot.x, ot.y, oyaw)):
-                    self.odom_position = {"x": ot.x, "y": ot.y, "yaw": oyaw}
-        except TransformException:
-            pass
+        if not independent:
+            try:
+                odom_tf = self.tf_buffer.lookup_transform("odom", "base_footprint", Time())
+                if self.is_fresh(odom_tf.header.stamp):
+                    ot = odom_tf.transform.translation
+                    oq = odom_tf.transform.rotation
+                    oyaw = math.atan2(2 * (oq.w * oq.z + oq.x * oq.y),
+                                      1 - 2 * (oq.y * oq.y + oq.z * oq.z))
+                    if all(math.isfinite(v) for v in (ot.x, ot.y, oyaw)):
+                        self.odom_position = {"x": ot.x, "y": ot.y, "yaw": oyaw}
+            except TransformException:
+                pass
 
     def ready(self) -> bool:
 
         self.refresh_pose()
 
+        return self.position is not None and RobotInputs.battery_ready(self)
+
+    def battery_ready(self) -> bool:
+        """Fresh battery feedback. Independent of the map pose, so it can be reported without one."""
         return (
-            self.position is not None
-            and self.battery_voltage is not None
+            self.battery_voltage is not None
             and time.monotonic() - self.battery_received_at <= self.MAX_AGE_SEC
             and 0 < self.battery_voltage <= 100
         )
@@ -740,8 +801,7 @@ class RobotInputs(Node):
         return None
 
     def sort_local_block_reason(self) -> str | None:
-        if (self.battery_voltage is None or not 0 < self.battery_voltage <= 100
-                or time.monotonic() - self.battery_received_at > self.MAX_AGE_SEC):
+        if not RobotInputs.battery_ready(self):
             return "battery_feedback_unavailable"
         if self.battery_voltage < self.MIN_MOTION_VOLTAGE:
             return "low_battery"
@@ -765,14 +825,9 @@ class RobotInputs(Node):
 
     def is_fresh(self, stamp: TimeMsg) -> bool:
 
-        now = self.get_clock().now()
-
-        source_time = Time.from_msg(
-            stamp,
-            clock_type=now.clock_type,
-        )
-
-        age = (now - source_time).nanoseconds / 1e9
+        now_ns = self.get_clock().now().nanoseconds
+        source_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        age = (now_ns - source_ns) * 1e-9
 
         return (
             -self.FUTURE_TOLERANCE_SEC
