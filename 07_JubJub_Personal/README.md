@@ -4,9 +4,17 @@
 
 관리자가 지도에 순찰 경로를 지정하면 **줍줍이 쓰레기를 찾아 집고, 복귀한 뒤 종류별 상자에 배출합니다.** 관리자는 앱에서 로봇 카메라와 이동 경로를 함께 보고 수거 기록을 확인할 수 있습니다.
 
-[시연 화면](app/README.md) · [로봇 동작](robot/README.md) · [모델 실험](experiments/README.md) · [문서 목록](docs/README.md) · [기여 가이드](CONTRIBUTING.md)
+| [01 · 개인 개발](#direct-drop) | [02 · 팀 프로젝트](#team-project) |
+| --- | --- |
+| **직접 배출** — 집은 쓰레기를 그대로 운반해 상자에 투하 | **바구니 수납** — 순찰 중 수거한 쓰레기를 복귀 후 분리배출 |
+| [실물 시연 기록](#field-demo) · 마커 인식과 위치 보정 | [팀 시연 영상](#team-demo) · [팀원별 역할](#team-roles) |
 
-## 개인 추가 개발 · 직접 배출 (Direct Drop)
+---
+
+<a id="direct-drop"></a>
+
+## 01 · 개인 개발 — 직접 배출 (Direct Drop)
+
 
 팀 프로젝트에서 저는 SLAM 지도 기반 순찰 주행과 실시간 카메라 영상 전송을 담당했습니다. 이후 **쓰레기를 집은 로봇이 집게를 놓지 않고 배출 상자까지 운반한 뒤, 상자 위에서 집게를 여는 방식**을 추가했습니다.
 
@@ -15,6 +23,8 @@
 | 수거 | 집은 쓰레기를 차체 바구니에 수납 | 집게에 물체를 잡은 채 복귀 시작 |
 | 복귀 | 바구니에 담긴 쓰레기를 운반 | 집게를 닫은 상태로 배출 상자에 접근 |
 | 배출 | 바구니에서 다시 집어 종류별 상자에 배출 | 해당 종류의 ArUco 마커로 투하 위치를 계산해 바로 배출 |
+
+<a id="field-demo"></a>
 
 ### 실물 시연 · 2026년 12월 22일
 
@@ -28,6 +38,9 @@
 | 01:09–01:15 | 집게가 열리면서 포장지가 떨어졌고, 팔이 물러난 뒤에도 포장지가 상자 안에 남아 있었습니다. |
 
 위 시간은 개인 촬영본 기준입니다. 아래 팀 시연 영상과는 별개이며, 한 차례의 성공만으로 반복 성공률이나 다른 종류의 쓰레기에 대한 성능을 판단할 수 없습니다.
+
+<details>
+<summary><strong>마커가 보이지 않을 때의 처리와 동작 흐름도 보기</strong></summary>
 
 ### 상자에 가까워져 마커가 보이지 않을 때
 
@@ -51,6 +64,11 @@ flowchart TD
     J --> K[배출 전후 관측 비교]
 ```
 
+</details>
+
+<details>
+<summary><strong>직접 배출 모드 설정과 구현 코드 보기</strong></summary>
+
 ### 구현 코드
 
 직접 배출은 `JUBJUB_DIRECT_DROP=1`로 선택하는 모드입니다. 아래 링크에서 기존 바구니 수납 방식과 분기되는 지점부터 확인할 수 있습니다.
@@ -62,9 +80,20 @@ flowchart TD
 | [마커 관측과 직접 배출](robot/src/jubjub_robot/jubjub_robot/bin_sorter.py#L2300) | 마커 위치를 보정하고 차체 접근, 로봇팔 자세 계산, 집게 개방을 제어합니다. |
 | [배출 결과 확인](robot/src/jubjub_robot/jubjub_robot/bin_sorter.py#L2269) | 투하 전후에 배출 구역에서 관측한 물체를 비교합니다. |
 
+</details>
+
 ---
 
-## 팀 프로젝트 시연 영상
+<a id="team-project"></a>
+
+## 02 · 팀 프로젝트 — 공원 순찰과 쓰레기 수거
+
+[시연 화면](app/README.md) · [로봇 동작](robot/README.md) · [모델 실험](experiments/README.md) · [문서 목록](docs/README.md) · [기여 가이드](CONTRIBUTING.md)
+
+<a id="team-demo"></a>
+
+### 팀 프로젝트 시연 영상
+
 
 아래 영상과 서비스 구성은 팀 프로젝트 당시의 바구니 수납 방식을 기준으로 합니다.
 
@@ -72,7 +101,10 @@ flowchart TD
 
 [▶ YouTube에서 시연 영상 보기](https://youtu.be/O5wU0mb-nH8)
 
-## 공원 관리자 앱 · 실시간 순찰
+<details>
+<summary><strong>앱·웹 화면과 로봇 수거 과정 보기</strong></summary>
+
+### 공원 관리자 앱 · 실시간 순찰
 
 관리자는 지도에 순찰 지점을 지정하고, 로봇이 이동하는 동안 카메라와 경로를 한 화면에서 확인합니다. 아래는 실내 시연 중 투명 플라스틱을 탐지한 순간입니다. 왼쪽 앱에는 물체를 둘러싼 탐지 상자가, 오른쪽 지도에는 로봇이 이동한 경로와 다음 지점이 표시됩니다.
 
@@ -80,7 +112,7 @@ flowchart TD
 
 [앱 실행과 분할 화면 설정](app/README.md) · [카메라 화면 구현](app/src/screens/map/RobotCameraPanel.tsx)
 
-## 총관리자 웹 · 공원과 로봇 배정
+### 총관리자 웹 · 공원과 로봇 배정
 
 총관리자는 가입 요청을 검토하고 공원별로 로봇을 배정합니다. 대시보드에서 승인 대기 인원과 운영 중인 로봇 수를 확인하고, 개별 로봇의 순찰·복귀 상태와 배터리 잔량을 비교할 수 있습니다.
 
@@ -88,7 +120,7 @@ flowchart TD
 
 *실제 [관리자 홈 컴포넌트](web/src/components/AdminHome.tsx)에 예시 계정과 로봇 데이터를 넣어 렌더링했습니다.*
 
-## JetRover · 수거 로봇
+### JetRover · 수거 로봇
 
 <table>
 <tr>
@@ -104,7 +136,7 @@ Jetson Orin Nano에서 물체를 탐지하고 RGB-D 카메라의 깊이와 윤�
 </tr>
 </table>
 
-### 투명 용기를 집어 옮기는 과정
+#### 투명 용기를 집어 옮기는 과정
 
 같은 실기 녹화에서 36초부터 52초까지의 동작을 시간순으로 골랐습니다. 각 사진을 누르면 크게 볼 수 있습니다.
 
@@ -114,7 +146,7 @@ Jetson Orin Nano에서 물체를 탐지하고 RGB-D 카메라의 깊이와 윤�
 
 사진은 바구니 위로 물체를 옮기는 과정까지 보여줍니다. 수납 확인과 복귀 후 분리배출은 별도로 기록합니다.
 
-## 한 번의 순찰 · 바구니 수납 모드
+### 한 번의 순찰 · 바구니 수납 모드
 
 | 단계 | 현장에서 일어나는 일 | 관련 코드 |
 |---|---|---|
@@ -123,7 +155,12 @@ Jetson Orin Nano에서 물체를 탐지하고 RGB-D 카메라의 깊이와 윤�
 | 3. 수거 | 차체를 멈추고 가까이서 물체를 다시 확인합니다. 집을 지점을 정한 뒤 집게 피드백을 확인해 바구니에 담습니다. | [집기 지점](robot/src/jubjub_robot/jubjub_robot/grasp_surface.py) · [집기 실행](robot/src/jubjub_robot/jubjub_robot/pick_executor.py) |
 | 4. 복귀와 배출 | 두 ArUco 마커로 박스 위치를 추정합니다. 한 자리에서 양쪽에 닿으면 차체를 고정하고 팔로 차례로 배출합니다. | [순찰 관리](robot/src/jubjub_robot/jubjub_robot/jubjub_manager.py) · [분리배출](robot/src/jubjub_robot/jubjub_robot/bin_sorter.py) |
 
-## 전체 서비스 아키텍처
+</details>
+
+<details>
+<summary><strong>서비스와 로봇 아키텍처 보기</strong></summary>
+
+### 전체 서비스 아키텍처
 
 앱과 웹은 같은 FastAPI 서버를 사용합니다. 서버가 계정과 순찰 이력을 관리하고, 로봇은 WebSocket으로 명령을 받아 상태와 탐지 결과를 전송합니다.
 
@@ -133,7 +170,7 @@ Jetson Orin Nano에서 물체를 탐지하고 RGB-D 카메라의 깊이와 윤�
 
 [서버 실행](server/README.md) · [로봇 통신 규격](server/ROBOT_PROTOCOL_API.md) · [실시간 경로와 영상 연결](server/app/routers/robot_protocol.py)
 
-## 로봇 내부 아키텍처
+### 로봇 내부 아키텍처
 
 순찰 관리자는 주행 중 발견한 물체를 수거할지 결정하고, 복귀하면 배출 단계로 전환합니다. 주행 중에는 YOLO11s로 쓰레기를 찾고, 배출할 때는 상자 뒤의 ArUco 마커를 기준으로 팔이 닿는 위치를 계산합니다.
 
@@ -143,7 +180,12 @@ Jetson Orin Nano에서 물체를 탐지하고 RGB-D 카메라의 깊이와 윤�
 
 [ROS 2 패키지와 실행 서비스](robot/README.md) · [탐지와 추적](robot/src/jubjub_robot/jubjub_robot/trash_tracker.py) · [학습 실험](experiments/README.md)
 
-## 직접 확인하기
+</details>
+
+<details>
+<summary><strong>실행 방법과 검증 기록 보기</strong></summary>
+
+### 직접 확인하기
 
 ```bash
 git clone https://github.com/hurwan0629/parkkeeper-jupjup.git
@@ -154,7 +196,7 @@ cd parkkeeper-jupjup
 2. **로봇 없이 연결 확인** — [API 서버](server/README.md)를 준비하고 [시뮬레이터](robot/simulator/README.md)를 연결합니다. 인증, 상태 갱신, 재접속을 확인할 수 있습니다.
 3. **실기 구성 확인** — [JetRover 설치와 서비스 구성](robot/README.md)에서 ROS 패키지, 지도, 모델과 장치 설정을 확인합니다.
 
-## 검증 기록과 한계
+### 검증 기록과 한계
 
 | 확인 범위 | 결과 | 근거 |
 |---|---|---|
@@ -164,7 +206,11 @@ cd parkkeeper-jupjup
 
 실제 환경에서 투명 용기의 깊이값이 불안정하거나 차체가 목표 위치에서 벗어나는 경우를 다뤘습니다. [집기 지점 개선 기록](docs/design/grasp-surface-evolution.md)과 [현장 실패 분석](docs/design/2026-12-14-field-failures.md)에서 원인과 변경 과정을 볼 수 있습니다.
 
-## 팀원과 역할
+</details>
+
+<a id="team-roles"></a>
+
+### 팀원과 역할
 
 | 팀원 | GitHub | 담당 | 주요 작업 |
 |---|---|---|---|
@@ -176,7 +222,10 @@ cd parkkeeper-jupjup
 
 [팀원별 작업 자료](members/README.md) · [협업과 브랜치 규칙](CONTRIBUTING.md)
 
-## 폴더 구조
+<details>
+<summary><strong>폴더 구조와 관련 문서 보기</strong></summary>
+
+### 폴더 구조
 
 ```text
 parkkeeper-jupjup/
@@ -197,3 +246,5 @@ parkkeeper-jupjup/
 ```
 
 [데이터셋과 사용 조건](data/README.md) · [설계 문서 전체 목록](docs/README.md)
+
+</details>
